@@ -2,6 +2,10 @@
 
 ## NEXT RELEASE
 
+---
+
+## 0.2.0
+
 ### Breaking
 
 - Documents and expressions that 0.1.0 accepted can now be refused: more
