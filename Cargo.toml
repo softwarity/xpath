@@ -10,7 +10,7 @@ documentation = "https://docs.rs/xpath"
 readme = "README.md"
 keywords = ["xpath", "xml", "query", "selector"]
 categories = ["parser-implementations", "data-structures"]
-exclude = ["/.github", "/fuzz", "/tests/corpus"]
+exclude = ["/.github", "/fuzz", "/tests", "clippy.toml"]
 
 [dependencies]
 roxmltree = "0.21.3"

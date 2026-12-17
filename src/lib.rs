@@ -296,3 +296,8 @@ impl FromStr for XPath {
         XPath::compile(s)
     }
 }
+
+/// The README's example is compiled and run as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

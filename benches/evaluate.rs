@@ -79,7 +79,7 @@ fn bench(c: &mut Criterion) {
     let mut group = c.benchmark_group("compile");
     for (name, expr) in SMALL.iter().chain(MEDIUM) {
         group.bench_function(*name, |b| {
-            b.iter(|| XPath::compile(black_box(expr)).unwrap())
+            b.iter(|| XPath::compile(black_box(expr)).unwrap());
         });
     }
     group.finish();
@@ -94,7 +94,7 @@ fn bench(c: &mut Criterion) {
         for (name, expr) in cases {
             let xpath = XPath::compile(expr).unwrap();
             group.bench_function(*name, |b| {
-                b.iter(|| xpath.evaluate(black_box(&doc)).unwrap())
+                b.iter(|| xpath.evaluate(black_box(&doc)).unwrap());
             });
         }
         group.finish();

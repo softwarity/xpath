@@ -29,7 +29,9 @@
     clippy::cast_possible_truncation,
     clippy::many_single_char_names,
     clippy::match_same_arms,
-    clippy::needless_pass_by_value
+    clippy::needless_pass_by_value,
+    // Rust 1.88 (the MSRV) needs some derefs that newer compilers infer.
+    clippy::explicit_auto_deref
 )]
 
 use std::collections::BTreeMap;
@@ -831,7 +833,8 @@ impl Gen {
         let mut ctx = if root.is_empty() { attr } else { false };
         for i in 0..=self.rng.below(3) {
             if i > 0 {
-                s.push_str(self.rng.pick(&["/", "/", "//"]));
+                let separator: &str = *self.rng.pick(&["/", "/", "//"]);
+                s.push_str(separator);
             }
             let (step, out) = self.step(depth, ctx);
             s.push_str(&step);
@@ -999,8 +1002,8 @@ impl Gen {
 fn differential_against_libxml2() {
     let Some(xmllint) = xmllint() else {
         assert!(
-            std::env::var_os("XPATH_REQUIRE_XMLLINT").is_none(),
-            "xmllint not found and XPATH_REQUIRE_XMLLINT is set"
+            !std::env::var("XPATH_REQUIRE_XMLLINT").is_ok_and(|v| v == "1"),
+            "xmllint not found and XPATH_REQUIRE_XMLLINT=1"
         );
         eprintln!("xmllint not found: differential tests skipped");
         return;
