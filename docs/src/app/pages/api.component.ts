@@ -131,7 +131,7 @@ let ok = selector.matches(ctx)?;`,
       name: 'MAX_NESTING, XML_NAMESPACE, NodeType',
       about: 'Constants and the node types.',
       members: [
-        ['MAX_NESTING = 64', 'nesting levels of an expression, the whole expression being level 1'],
+        ['MAX_NESTING = 32', 'nesting levels of an expression, the whole expression being level 1'],
         ['XML_NAMESPACE', 'the URI bound to the xml prefix'],
         ['NodeType', 'Root, Element, Attribute, Namespace, Text, Comment, ProcessingInstruction'],
       ],

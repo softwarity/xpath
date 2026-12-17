@@ -14,6 +14,9 @@
 
 ### Changed
 
+- `MAX_NESTING` is 32 (it was 64): the deepest expressions now need about
+  650 KiB of stack in a debug build, within the 1 MiB of a Windows main
+  thread, where 64 levels overflowed it.
 - Steps stop early when they can: `[k]` stops the axis after k nodes, a
   node-set in a boolean context (predicates, `boolean()`, `not()`, `and`,
   `or`, `matches()`) stops at its first node, and `following`, `preceding`

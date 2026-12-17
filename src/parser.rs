@@ -10,12 +10,14 @@ use crate::namespaces::Namespaces;
 
 /// Maximum nesting depth of an expression. The expression itself is level 1,
 /// and parentheses, predicates and function arguments each open one more, so
-/// at most 63 of them can nest. Deeper expressions are rejected with
+/// at most 31 of them can nest, far more than any real selector needs.
+/// Deeper expressions are rejected with
 /// [`ErrorKind::TooDeep`](crate::ErrorKind::TooDeep), which bounds the
 /// recursion of both compilation and evaluation: the deepest expressions need
-/// about 300 KiB of stack in a release build and 1.2 MiB in a debug build,
-/// within the 2 MiB of a tokio worker thread. Operator chains and location
-/// paths do not nest, so their length is not limited.
+/// about 130 KiB of stack in a release build and 650 KiB in a debug build,
+/// within the 1 MiB of a Windows main thread and the 2 MiB of a tokio worker
+/// thread. Operator chains and location paths do not nest, so their length
+/// is not limited.
 ///
 /// ```
 /// use xpath::{ErrorKind, XPath, MAX_NESTING};
@@ -24,7 +26,7 @@ use crate::namespaces::Namespaces;
 /// assert!(XPath::compile(&nested(MAX_NESTING - 1)).is_ok());
 /// assert_eq!(XPath::compile(&nested(MAX_NESTING)).unwrap_err().kind(), ErrorKind::TooDeep);
 /// ```
-pub const MAX_NESTING: usize = 64;
+pub const MAX_NESTING: usize = 32;
 
 type R<T> = Result<T, Error>;
 

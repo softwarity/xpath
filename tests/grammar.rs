@@ -363,7 +363,7 @@ fn semantic_errors_with_positions() {
     assert_eq!(err("count(a) // b"), (Type, Some(0)));
     let deep = format!("{}1{}", "(".repeat(70), ")".repeat(70));
     assert_eq!(err(&deep).0, TooDeep);
-    let ok = format!("{}1{}", "(".repeat(60), ")".repeat(60));
+    let ok = format!("{}1{}", "(".repeat(31), ")".repeat(31));
     assert!(XPath::compile(&ok).is_ok());
     let preds = format!("a{}", "[b".repeat(70));
     assert_eq!(err(&preds).0, TooDeep);

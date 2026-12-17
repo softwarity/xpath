@@ -66,12 +66,12 @@ import type { Row } from './table';
     <h3>Nesting</h3>
 
     <p>
-      An expression may nest <code>MAX_NESTING</code> = 64 levels, the whole expression being the
-      first: so at most 63 parentheses, predicates or argument lists inside one another. Deeper is an
-      <code>ErrorKind::TooDeep</code> error at compile time. That bounds the
-      recursion of both compilation and evaluation: the deepest expressions need about 300&nbsp;KiB of
-      stack in a release build and 1.2&nbsp;MiB in a debug build, within the 2&nbsp;MiB of a tokio worker
-      thread. Operator chains and location paths do not nest, so <code>1 + 1 + … + 1</code> with twenty
+      An expression may nest <code>MAX_NESTING</code> = 32 levels, the whole expression being the
+      first: so at most 31 parentheses, predicates or argument lists inside one another, far more than
+      a selector needs. Deeper is an <code>ErrorKind::TooDeep</code> error at compile time. That bounds
+      the recursion of both compilation and evaluation: the deepest expressions need about
+      130&nbsp;KiB of stack in a release build and 650&nbsp;KiB in a debug build, within the 1&nbsp;MiB of
+      a Windows main thread and the 2&nbsp;MiB of a tokio worker thread. Operator chains and location paths do not nest, so <code>1 + 1 + … + 1</code> with twenty
       thousand terms compiles.
     </p>
 

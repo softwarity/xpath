@@ -352,8 +352,8 @@ fn namespace_undeclaration_is_the_null_namespace() {
 #[test]
 fn maximal_nesting_fits_in_a_small_stack() {
     // The deepest expressions the compiler accepts, evaluated on a thread
-    // with the 2 MiB stack of tokio's worker threads, even in a debug build
-    // (they need about 1.2 MiB there, 300 KiB in release).
+    // with the 1 MiB stack of a Windows main thread, even in a debug build
+    // (they need about 650 KiB there, 130 KiB in release).
     let depth = xpath::MAX_NESTING - 1;
     let exprs = [
         format!("{}1{}", "(".repeat(depth), ")".repeat(depth)),
@@ -366,9 +366,11 @@ fn maximal_nesting_fits_in_a_small_stack() {
             "-(1 + 2 * (".repeat(depth / 2),
             "))".repeat(depth / 2)
         ),
+        // Two levels per step: a predicate, then a function argument.
+        format!("//*{}{}", "[not(*".repeat(depth / 2), ")]".repeat(depth / 2)),
     ];
     let handle = std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
+        .stack_size(1024 * 1024)
         .spawn(move || {
             let d = Document::parse("<a><b><c/></b></a>").unwrap();
             for e in &exprs {
