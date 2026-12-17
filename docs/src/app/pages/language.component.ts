@@ -1,6 +1,6 @@
 import { Component } from '@angular/core';
+import type { Row } from './table';
 
-type Row = readonly string[];
 
 @Component({
   selector: 'app-language',
@@ -113,6 +113,7 @@ type Row = readonly string[];
     @for (group of functions; track group.title) {
       <h4>{{ group.title }}</h4>
       <table>
+        <thead><tr><th>Function</th><th>Returns</th></tr></thead>
         <tbody>
           @for (f of group.rows; track f[0]) {
             <tr><td><code>{{ f[0] }}</code></td><td>{{ f[1] }}</td></tr>

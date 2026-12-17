@@ -1,7 +1,7 @@
 import { Component } from '@angular/core';
 import { CodeComponent } from '../code/code.component';
+import type { Row } from './table';
 
-type Row = readonly string[];
 
 @Component({
   selector: 'app-conformance',
@@ -39,6 +39,15 @@ type Row = readonly string[];
       The comparison found one bug in this crate before its release: elements under
       <code>xmlns=""</code>, which roxmltree reports with an empty namespace URI instead of none, were
       missed by name tests.
+    </p>
+
+    <p>
+      A known deviation only passes with its signature: a number-parsing difference must be NaN
+      against a number, a <code>following</code> difference must find more nodes, or later ones, and
+      so on. The harness itself is tested by injecting bugs into the crate: an empty
+      <code>following</code> axis from namespace nodes, and a <code>number()</code> that refuses
+      decimals, both fail it. Putting namespace nodes after attributes does not, since that is
+      libxml2's own order; the unit tests catch it.
     </p>
 
     <h3>Where libxml2 departs from the Recommendation</h3>
@@ -80,18 +89,19 @@ type Row = readonly string[];
 })
 export class ConformanceComponent {
   protected readonly runs: Row[] = [
-    ['CI, libxml2 2.9.13, 375 hand-written + 3000 generated per document', '20,250', '20,164', '86', '0'],
-    ['Local, libxml2 2.9.13, 16 seeds', '≈ 100,000', '—', '—', '0'],
-    ['CI, libxml2 2.15 (Ubuntu) and 2.12 (Windows), hand-written', '2,250 each', '—', '—', '0'],
+    ['libxml2 2.9.13, 379 hand-written + 3000 generated per document', '20,274', '20,160', '114', '0'],
+    ['libxml2 2.9.13, six more seeds', '≈ 121,600', '—', '—', '0'],
+    ['libxml2 2.15.4, hand-written', '2,274', '2,194', '80', '0'],
+    ['CI: 2.15 (Ubuntu), 2.12 (Windows), hand-written', '2,274 each', '—', '—', '0'],
   ];
 
   protected readonly deviations: Row[] = [
     ['string(0.1 + 0.2)', '0.3 (15 significant digits, exponents such as 1e-07)', '0.30000000000000004: the shortest round-trip decimal, never an exponent (§4.2)'],
-    ["1e3, number('1e3'), number('-')", '1000, 1000, 0', 'a syntax error, NaN, NaN: numbers have no exponent (§3.7, §4.4)'],
+    ["1e3, number('1e3'), number('-')", '1000, 1000, -0 (NaN from 2.15)', 'a syntax error, NaN, NaN: numbers have no exponent (§3.7, §4.4)'],
     ['//@id/following::*', 'starts after the owner element\'s subtree', 'includes the owner element\'s children, which follow its attributes (§5)'],
     ['//*/namespace::*', 'a namespace node for xmlns=""', 'an undeclaration is not a binding (§5.4)'],
-    ['(//namespace::xml | /*)[1]', 'namespace nodes mixed with elements are not always in document order', 'an element comes before its namespace nodes (§5)'],
-    ['name(//x//following-sibling::node())', 'from 2.12, some node-sets are sorted out of document order', 'document order (§5)'],
+    ['/*/@* | /*/namespace::*', 'attributes before namespace nodes, and namespace nodes not always sorted among other nodes', 'an element, then its namespace nodes, then its attributes (§5)'],
+    ['name(//x//following-sibling::node())', 'from 2.12, some node-sets are sorted out of document order; (E)[i] can even be a node outside E', 'document order (§5)'],
   ];
 
   protected readonly run = `# needs xmllint (libxml2-utils on Debian and Ubuntu; macOS ships it)

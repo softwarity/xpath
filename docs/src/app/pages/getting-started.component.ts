@@ -79,7 +79,8 @@ import { CodeComponent } from '../code/code.component';
       <strong>Errors carry a byte position.</strong> Everything that can be checked without a document
       is checked by <code>compile</code>: syntax, unknown functions, argument counts, undeclared
       prefixes and node-set type errors. Evaluation can then fail only on an unbound or ill-typed
-      variable, or on the <a routerLink="/safety">step budget</a>.
+      variable, on the <a routerLink="/safety">step budget</a>, or, for <code>nodes()</code>, on a
+      result that is not a node-set.
     </div>
 
     <app-code lang="rust" [code]="errors" />
@@ -104,11 +105,13 @@ if selector.matches(&doc)? {
     ['evaluate(ctx)', 'Result<Value, Error>', 'none: the value as computed'],
     ['matches(ctx)', 'Result<bool, Error>', 'boolean(): a node-set matches if it is not empty'],
     ['string(ctx)', 'Result<String, Error>', 'string(): the first node in document order for a node-set'],
-    ['number(ctx)', 'Result<f64, Error>', 'number(): NaN for anything that is not a number'],
+    ['number(ctx)', 'Result<f64, Error>', 'number(): NaN for a string that does not spell a number'],
     ['nodes(ctx)', 'Result<Vec<XPathNode>, Error>', 'none: a type error if the result is not a node-set'],
   ];
 
-  protected readonly results = `let doc = Document::parse(r#"<cart><item sku="A">2.50</item><item sku="B">7</item></cart>"#)?;
+  protected readonly results = `use xpath::{Document, Value, XPath};
+
+let doc = Document::parse(r#"<cart><item sku="A">2.50</item><item sku="B">7</item></cart>"#)?;
 
 assert_eq!(XPath::compile("sum(//item)")?.number(&doc)?, 9.5);
 assert_eq!(XPath::compile("string(//item[2]/@sku)")?.string(&doc)?, "B");
@@ -144,7 +147,9 @@ let ctx = Context::new(order)
     .with_limits(Limits::default().with_max_steps(1_000_000));
 assert!(rule.matches(ctx)?);`;
 
-  protected readonly errors = `let err = XPath::compile("//order[@total > ]").unwrap_err();
+  protected readonly errors = `use xpath::{ErrorKind, XPath};
+
+let err = XPath::compile("//order[@total > ]").unwrap_err();
 assert_eq!(err.kind(), ErrorKind::Syntax);
 assert_eq!(err.position(), Some(17));
 println!("{err}");   // expected an expression, found ']' at byte 17`;

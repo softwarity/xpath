@@ -1,7 +1,7 @@
 import { Component } from '@angular/core';
 import { CodeComponent } from '../code/code.component';
+import type { Row } from './table';
 
-type Row = readonly string[];
 
 @Component({
   selector: 'app-api',
@@ -18,6 +18,7 @@ type Row = readonly string[];
       <h3><code>{{ t.name }}</code></h3>
       <p>{{ t.about }}</p>
       <table>
+        <thead><tr><th>Member</th><th>Description</th></tr></thead>
         <tbody>
           @for (m of t.members; track m[0]) {
             <tr><td><code>{{ m[0] }}</code></td><td>{{ m[1] }}</td></tr>
@@ -50,16 +51,27 @@ export class ApiComponent {
     {
       name: 'Context',
       about:
-        'The context node, the variable bindings and the limits. A Document, a roxmltree::Document, a roxmltree::Node (or a reference to one) and an XPathNode all convert into a Context with no variables and the default limits.',
+        'The context node, the variable bindings and the limits. A &Document, a &roxmltree::Document, a roxmltree::Node (or a &Node) and an XPathNode all convert into a Context with no variables and the default limits.',
       members: [
         ['Context::new(node)', 'the context node; position and size are 1'],
         ['with_variables(&Variables)', 'the values of $variables'],
         ['with_limits(Limits)', 'replaces the default step budget'],
+        ['node()', 'the context node'],
       ],
       example: `let ctx = Context::new(doc.root_element())
     .with_variables(&vars)
     .with_limits(Limits::default().with_max_steps(100_000));
 let ok = selector.matches(ctx)?;`,
+    },
+    {
+      name: 'Limits',
+      about:
+        'The step budget of one evaluation. A step is a node visited, a predicate test, or 16 bytes of string read or produced: the budget bounds both time and memory.',
+      members: [
+        ['Limits::default()', 'DEFAULT_MAX_STEPS = 10,000,000 steps'],
+        ['Limits::unlimited()', 'no limit (for trusted expressions and documents)'],
+        ['with_max_steps(u64), max_steps()', 'set and read the budget'],
+      ],
     },
     {
       name: 'Value',
@@ -90,7 +102,7 @@ let ok = selector.matches(ctx)?;`,
       about:
         'Prefix-to-URI bindings for compilation. Unprefixed names always mean the null namespace; xml is always bound.',
       members: [
-        ['Namespaces::new().with(prefix, uri)', 'builder form'],
+        ['Namespaces::new().with(prefix, uri)', 'builder form; binding xml to another URI, the empty prefix or xmlns is ignored'],
         ['insert(prefix, uri), get(prefix)', 'map form; also FromIterator<(prefix, uri)>'],
       ],
     },
@@ -99,7 +111,7 @@ let ok = selector.matches(ctx)?;`,
       about:
         'Values of $variables. A Variables holding only strings, numbers and booleans works with any document.',
       members: [
-        ['set(name, value)', '$name; the value is anything that converts into a Value (f64, bool, &str, String, Vec<XPathNode>)'],
+        ['set(name, value), with(name, value)', '$name; the value is anything that converts into a Value (f64, bool, &str, String, Vec<XPathNode>)'],
         ['set_ns(uri, local, value)', '$p:local, with p bound to uri at compile time'],
         ['get(name)', 'the bound value'],
       ],
@@ -109,9 +121,19 @@ let ok = selector.matches(ctx)?;`,
       about: 'A parsed document, with limits enforced. Thin wrapper over roxmltree::Document.',
       members: [
         ['Document::parse(&str)', 'with the default ParseOptions'],
-        ['Document::parse_with(&str, &ParseOptions)', 'with explicit limits'],
-        ['root(), root_element(), as_roxmltree()', 'access to the tree'],
+        ['Document::parse_with(&str, &ParseOptions)', 'with explicit limits: ParseOptions::default().with_max_size(…).with_max_depth(…).with_max_nodes(…).with_allow_dtd(…)'],
+        ['DocumentError', 'TooLarge, TooDeep, TooManyNodes, DtdNotAllowed, or Xml (malformed, or an undeclared entity)'],
+        ['root(), root_element(), as_roxmltree(), as_ref()', 'access to the tree'],
         ['From<roxmltree::Document>', 'wraps a tree parsed elsewhere'],
+      ],
+    },
+    {
+      name: 'MAX_NESTING, XML_NAMESPACE, NodeType',
+      about: 'Constants and the node types.',
+      members: [
+        ['MAX_NESTING = 64', 'nesting levels of an expression, the whole expression being level 1'],
+        ['XML_NAMESPACE', 'the URI bound to the xml prefix'],
+        ['NodeType', 'Root, Element, Attribute, Namespace, Text, Comment, ProcessingInstruction'],
       ],
     },
     {

@@ -16,6 +16,12 @@ interface DocLink {
   styleUrl: './app.component.scss',
 })
 export class AppComponent {
+  /** The skip link: focus the content without changing the route. */
+  protected skipToContent(event: Event): void {
+    event.preventDefault();
+    document.getElementById('content')?.focus();
+  }
+
   protected readonly links: DocLink[] = [
     { path: '/', label: 'Getting started', icon: 'rocket_launch' },
     { path: '/language', label: 'XPath 1.0', icon: 'account_tree' },

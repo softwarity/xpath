@@ -1,61 +1,103 @@
-# Publishes the crate to crates.io when a version tag (v1.2.3) is pushed,
-# through crates.io Trusted Publishing: GitHub's OIDC token is exchanged for a
-# short-lived crates.io token, so no secret is stored. One-time setup and the
-# first, manual publish are described in CONTRIBUTING.md.
 name: Release
+run-name: ${{ github.actor }} release ${{ inputs.bump }} on ${{ github.repository }}
 
+# A release, from the Actions tab: pick patch, minor or major.
+# softwarity/release-flow takes the version from the vX.Y.Z tags, turns
+# "## NEXT RELEASE" in RELEASE_NOTES.md into that version's section and the
+# GitHub Release's body, commits and tags, runs `cargo publish` before
+# anything is pushed (a refused publication leaves no tag behind), then
+# pushes and opens a fresh "## NEXT RELEASE".
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump'
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  publish:
+  # Nothing is tagged that does not build and pass its tests. This job runs
+  # third-party code (build scripts, tests) and gets no write permission and
+  # no OIDC token.
+  test:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-utils
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets && cargo test --doc
+        env:
+          XPATH_REQUIRE_XMLLINT: '1'
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    # crates.io Trusted Publishing accepts this workflow in this environment.
     environment: release
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # A PAT (not GITHUB_TOKEN) pushes the release commit and tag, so that
+      # they trigger the CI. fetch-depth: 0 so the tags are visible.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PAT_TOKEN }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
-      - name: Check that the tag matches the crate version
-        id: version
+      # release-flow has no Rust support yet: the version it is about to tag
+      # (the highest vX.Y.Z plus the bump, as it computes it) goes into
+      # Cargo.toml and Cargo.lock here, staged, so that the release commit
+      # and the published crate carry it.
+      - name: Put Cargo.toml on the version this release carries
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          last=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' \
+            | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+          IFS=. read -r major minor patch <<< "${last:-0.0.0}"
+          case "${{ inputs.bump }}" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            *) patch=$((patch + 1)) ;;
+          esac
+          next="$major.$minor.$patch"
+          sed -i "0,/^version = \".*\"/s//version = \"$next\"/" Cargo.toml
+          grep -q "^version = \"$next\"" Cargo.toml
+          cargo update --workspace --offline
+          git add Cargo.toml Cargo.lock
+          echo "Releasing $next (previous: ${last:-none})"
 
-      # A tag for a version that is already on crates.io (such as the first
-      # release, published by hand) is not an error: there is nothing to do.
-      - name: Skip versions already published
-        id: published
-        run: |
-          status=$(curl -s -o /dev/null -w '%{http_code}' \
-            -A 'softwarity/xpath release workflow' \
-            "https://crates.io/api/v1/crates/xpath/${{ steps.version.outputs.version }}")
-          if [ "$status" = 200 ]; then
-            echo "Version ${{ steps.version.outputs.version }} is already on crates.io."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Test
-        if: steps.published.outputs.skip != 'true'
-        run: cargo test --lib --tests
-
-      - uses: rust-lang/crates-io-auth-action@v1
-        if: steps.published.outputs.skip != 'true'
+      # A short-lived token from Trusted Publishing once it is configured on
+      # crates.io (CONTRIBUTING.md); until then, the organization's token.
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
+        continue-on-error: true
 
-      - name: Publish
-        if: steps.published.outputs.skip != 'true'
-        run: cargo publish
+      - uses: softwarity/release-flow@v1
+        with:
+          bump: ${{ inputs.bump }}
+          language: tag
+          publish: cargo publish --locked
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}

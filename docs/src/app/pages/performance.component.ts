@@ -1,7 +1,7 @@
 import { Component } from '@angular/core';
 import { CodeComponent } from '../code/code.component';
+import type { Row } from './table';
 
-type Row = readonly string[];
 
 @Component({
   selector: 'app-performance',
@@ -10,8 +10,9 @@ type Row = readonly string[];
     <h2>Performance</h2>
 
     <p>
-      Criterion benchmarks, expression compiled once, mean time per evaluation on an Apple M5 Max.
-      Throughput is the document's size divided by the time.
+      Criterion benchmarks, expression compiled once, mean time per evaluation on an Apple M5 Max,
+      with the default step budget. Throughput is in evaluations per second, and in bytes of document
+      per second when parsing is included.
     </p>
 
     @for (b of benches; track b.title) {
@@ -28,7 +29,7 @@ type Row = readonly string[];
 
     <div class="callout">
       <strong>For a broker, the cost per message is parsing.</strong> Parsing a 633-byte message and
-      matching a selector takes 1.9&nbsp;µs, of which the match is 0.06 to 0.35&nbsp;µs. Parse each
+      matching a selector takes 2&nbsp;µs, of which the match is 0.07 to 0.4&nbsp;µs. Parse each
       message once, and evaluate every selector on the same <code>Document</code>.
     </div>
 
@@ -38,7 +39,8 @@ type Row = readonly string[];
       <li>Compilation resolves names, prefixes and function calls once; evaluation never looks a name up.</li>
       <li><code>//item[p]</code> runs as <code>descendant::item[p]</code> when <code>p</code> does not depend on the position, instead of visiting every node twice.</li>
       <li>Descendant steps skip context nodes already inside an earlier one's subtree, and results are only sorted when they are out of order.</li>
-      <li>String-values and literals are borrowed or shared instead of copied, and <code>[n]</code> picks the n-th node without evaluating anything.</li>
+      <li>String-values and literals are borrowed or shared instead of copied, and <code>[n]</code> stops an axis at its n-th node.</li>
+      <li>Existence tests (predicates, <code>boolean()</code>, <code>not()</code>, <code>matches()</code>) stop at the first node; <code>following</code>, <code>preceding</code> and the sibling axes from many nodes walk the document once.</li>
       <li>Node-set comparisons are linear: a hash set for <code>=</code>, minimum and maximum for <code>&lt;</code> and <code>&gt;</code>.</li>
     </ul>
 
@@ -50,32 +52,38 @@ export class PerformanceComponent {
     {
       title: 'Small document: a 633-byte order message',
       rows: [
-        ["/order/@type = 'express'", '63 ns', '9,574 MiB/s'],
-        ['/order/total > 100', '114 ns', '5,308 MiB/s'],
-        ["contains(/order/customer/name, 'Ada') and /order/@priority >= 5", '211 ns', '2,864 MiB/s'],
-        ["//price[@currency = 'EUR'] > 140", '287 ns', '2,106 MiB/s'],
-        ['/order/lines/line[@qty > 3]/price < 5', '342 ns', '1,764 MiB/s'],
-        ['count(//line) = 3 and sum(//line/@qty) = 8', '342 ns', '1,763 MiB/s'],
-        ["parse + /order/@type = 'express'", '1.91 µs', '317 MiB/s'],
+        ["/order/@type = 'express'", '68 ns', '14.7 M/s'],
+        ['/order/total > 100', '113 ns', '8.9 M/s'],
+        ["contains(/order/customer/name, 'Ada') and /order/@priority >= 5", '259 ns', '3.9 M/s'],
+        ["//price[@currency = 'EUR'] > 140", '364 ns', '2.7 M/s'],
+        ['/order/lines/line[@qty > 3]/price < 5', '394 ns', '2.5 M/s'],
+        ['count(//line) = 3 and sum(//line/@qty) = 8', '421 ns', '2.4 M/s'],
       ],
     },
     {
       title: 'Medium document: an 88 KB catalogue of 600 items',
       rows: [
-        ['string(/catalog/item[last()]/name)', '8.3 µs', '10,075 MiB/s'],
-        ['string-length(/)', '15.4 µs', '5,444 MiB/s'],
-        ['count(//*)', '17.8 µs', '4,690 MiB/s'],
-        ['sum(//price)', '26.1 µs', '3,200 MiB/s'],
-        ["//item[@sku = 'S0599']", '46.4 µs', '1,799 MiB/s'],
-        ["count(/catalog/item[@category = 'garden'][price > 100])", '47.7 µs', '1,753 MiB/s'],
-        ["parse + //item[@sku = 'S0599']", '253 µs', '330 MiB/s'],
+        ['string(/catalog/item[last()]/name)', '6.4 µs', '157,000 /s'],
+        ['string-length(/)', '17.7 µs', '56,000 /s'],
+        ['count(//*)', '22.4 µs', '45,000 /s'],
+        ['sum(//price)', '29.5 µs', '34,000 /s'],
+        ["count(/catalog/item[@category = 'garden'][price > 100])", '50.8 µs', '20,000 /s'],
+        ["//item[@sku = 'S0599']", '54.0 µs', '18,500 /s'],
+      ],
+    },
+    {
+      title: 'Parsing and matching, per document',
+      rows: [
+        ["633 bytes, /order/@type = 'express'", '2.03 µs', '297 MiB/s'],
+        ["88 KB, //item[@sku = 'S0599']", '317 µs', '264 MiB/s'],
       ],
     },
     {
       title: 'Compilation',
       rows: [
-        ['/order/total > 100', '0.34 µs', ''],
-        ["count(/catalog/item[@category = 'garden'][price > 100])", '0.96 µs', ''],
+        ['string-length(/)', '0.22 µs', ''],
+        ['/order/total > 100', '0.32 µs', ''],
+        ["count(/catalog/item[@category = 'garden'][price > 100])", '0.91 µs', ''],
       ],
     },
   ];

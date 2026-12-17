@@ -20,56 +20,55 @@ XPATH_DIFF_GENERATED=3000 XPATH_DIFF_SEED=7 \
 ```
 
 A difference with libxml2 fails the test unless it is one of the documented
-libxml2 deviations (`KNOWN_DEVIATIONS` in `tests/differential.rs`). These are
-fully classified for libxml2 2.9 (macOS's `/usr/bin/xmllint`); from 2.12,
-libxml2 sorts some node-sets out of document order, so run generated
-expressions against 2.9, and only the hand-written ones (`XPATH_DIFF_GENERATED=0`)
-against newer releases. `XMLLINT` selects the binary. Add
+libxml2 deviations (`KNOWN_DEVIATIONS` in `tests/differential.rs`), each
+recognized by its signature. Generated expressions run by default against
+libxml2 2.9 (macOS's `/usr/bin/xmllint`), whose deviations are fully
+classified; from 2.12, libxml2 sorts some node-sets out of document order,
+so only the hand-written expressions run against newer releases unless
+`XPATH_DIFF_GENERATED` asks for more. `XMLLINT` selects the binary, and the
+report prints the seed. Add
 expressions to `tests/corpus/expressions.txt` and documents to `tests/corpus`.
 
 Fuzzing needs a nightly toolchain and `cargo install cargo-fuzz`:
 
 ```sh
-cargo +nightly fuzz run parse_eval -- -max_total_time=300
+cargo +nightly fuzz run parse_eval -- -max_total_time=300 -max_len=70000 -dict=fuzz/xpath.dict
 ```
 
 Benchmarks: `cargo bench`.
 
+## Release notes
+
+Every change worth telling goes in `RELEASE_NOTES.md`, under
+`## NEXT RELEASE`, and nowhere else: the release turns that heading into the
+version number.
+
 ## Maintainers: releases
 
-Releases are published to crates.io by `.github/workflows/release.yml` when
-a `v*` tag is pushed, through
-[Trusted Publishing](https://crates.io/docs/trusted-publishing): no token is
-stored in GitHub. Trusted Publishing can only be configured on a crate that
-already exists, so the first version is published by hand.
+Releases run from the Actions tab: **Release → Run workflow**, then pick
+`patch`, `minor` or `major`. The workflow (`.github/workflows/release.yml`)
+tests `main`, writes the next version into `Cargo.toml`, and hands over to
+[`softwarity/release-flow`](https://github.com/softwarity/release-flow),
+which:
 
-### One-time setup
+1. turns `## NEXT RELEASE` into `## X.Y.Z` and commits it with the version;
+2. tags `vX.Y.Z` and runs `cargo publish` — before pushing anything, so a
+   refused publication leaves no tag and no commit behind;
+3. pushes, publishes the GitHub Release from the notes, and opens a fresh
+   `## NEXT RELEASE`.
 
-1. Publish the first version by hand, from an up-to-date `main` whose
-   `Cargo.toml` has that version, with a crates.io API token
-   (`cargo login`):
+It pushes with the organization's `PAT_TOKEN`. crates.io accepts either a
+token from [Trusted Publishing](https://crates.io/docs/trusted-publishing)
+or, until that is configured, the organization's `CARGO_REGISTRY_TOKEN`.
 
-   ```sh
-   cargo publish --dry-run   # check the list of packaged files
-   cargo publish
-   git tag v0.1.0 && git push origin v0.1.0
-   ```
+### One-time setup of Trusted Publishing
 
-   The release workflow runs for that tag too, sees that the version is
-   already on crates.io, and stops without publishing.
-2. On crates.io, in the crate's **Settings → Trusted Publishing**, add a
+1. On crates.io, in the crate's **Settings → Trusted Publishing**, add a
    GitHub publisher: owner `softwarity`, repository `xpath`, workflow
    `release.yml`, environment `release`.
-3. On GitHub, in **Settings → Environments**, create the `release`
-   environment. Restrict it to tags matching `v*`, and add required
-   reviewers if every publication must be approved.
-4. Revoke the API token used for the first publish if it is no longer
-   needed.
+2. On GitHub, in **Settings → Environments**, create (or open) the `release`
+   environment, and restrict it to the `main` branch; add required reviewers
+   if every publication must be approved.
 
-### Each release
-
-1. Set the new version in `Cargo.toml`, and turn the `## Unreleased` section
-   of `CHANGELOG.md` into `## X.Y.Z - YYYY-MM-DD`.
-2. Commit, then tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-   The workflow checks that the tag matches `Cargo.toml`, runs the tests and
-   publishes.
+From then on, the workflow publishes with a short-lived token and the
+organization's token is no longer used for this crate.

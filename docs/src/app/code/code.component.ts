@@ -1,53 +1,45 @@
-import {
-  AfterViewInit,
-  ChangeDetectionStrategy,
-  Component,
-  ElementRef,
-  input,
-  viewChild,
-} from '@angular/core';
+import { Component, computed, input } from '@angular/core';
 import Prism from 'prismjs';
 // Side-effect imports register the languages on the global Prism instance.
 import 'prismjs/components/prism-rust';
 import 'prismjs/components/prism-toml';
 import 'prismjs/components/prism-bash';
 
-export type CodeLang = 'rust' | 'toml' | 'bash' | 'xml' | 'text';
+// No automatic highlighting of the whole page: each block renders its own.
+Prism.manual = true;
+
+export type CodeLang = 'rust' | 'toml' | 'bash';
 
 /**
- * Renders a Prism-highlighted code block with the Catppuccin Mocha theme.
+ * A Prism-highlighted code block with the Catppuccin Mocha theme.
  *
  * ```html
  * <app-code lang="rust" [code]="snippet" />
  * ```
  *
- * Snippets live in fields: XPath is full of `@`, `{` and `<`, which a template
- * would have to escape.
+ * Snippets live in fields: XPath is full of `@`, `{` and `<`, which a
+ * template would have to escape. The highlighted HTML is computed from the
+ * inputs, so it follows them; Prism escapes the code it highlights.
  */
 @Component({
   selector: 'app-code',
-  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <pre class="code-block" [class]="'language-' + lang()"><code #codeEl [class]="'language-' + lang()">{{ code() }}</code></pre>
+    <pre class="code-block" tabindex="0" [class]="'language-' + lang()"><code
+      [class]="'language-' + lang()" [innerHTML]="html()"></code></pre>
   `,
   styles: [
     `
       :host {
         display: block;
       }
-      .code-block {
-        margin: 0 0 16px 0;
-      }
     `,
   ],
 })
-export class CodeComponent implements AfterViewInit {
+export class CodeComponent {
   readonly lang = input<CodeLang>('rust');
   readonly code = input('');
 
-  private readonly codeEl = viewChild.required<ElementRef<HTMLElement>>('codeEl');
-
-  ngAfterViewInit(): void {
-    Prism.highlightElement(this.codeEl().nativeElement);
-  }
+  protected readonly html = computed(() =>
+    Prism.highlight(this.code(), Prism.languages[this.lang()], this.lang()),
+  );
 }

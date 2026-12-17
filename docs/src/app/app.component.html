@@ -1,4 +1,5 @@
-<main class="main-content">
+<a class="skip-link" href="" (click)="skipToContent($event)">Skip to content</a>
+<div class="main-content">
   <div class="card-container">
     <!-- Header -->
     <header class="card-header">
@@ -11,7 +12,7 @@
             <h1>xpath</h1>
           </div>
         </div>
-        <nav class="nav-links">
+        <nav class="nav-links" aria-label="Project links">
         <a href="https://github.com/softwarity/xpath#readme" target="_blank" rel="noopener" class="nav-button">
           <mat-icon>menu_book</mat-icon>
           README
@@ -39,13 +40,13 @@
       </div>
       <div class="card-header-badges">
         <div class="badges">
-          <img src="https://img.shields.io/crates/v/xpath.svg" alt="crates.io version" />
-          <img src="https://img.shields.io/docsrs/xpath" alt="docs.rs" />
-          <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="license" />
-          <img src="https://img.shields.io/badge/XPath-1.0-purple" alt="XPath 1.0" />
-          <img src="https://img.shields.io/badge/MSRV-1.88-orange" alt="MSRV 1.88" />
+          <img src="https://img.shields.io/crates/v/xpath.svg" alt="Version on crates.io" />
+          <img src="https://img.shields.io/docsrs/xpath" alt="docs.rs build status" />
+          <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0" />
+          <img src="https://img.shields.io/badge/XPath-1.0-purple" alt="Implements XPath 1.0" />
+          <img src="https://img.shields.io/badge/MSRV-1.88-orange" alt="Minimum Rust version 1.88" />
           <a href="https://github.com/softwarity/xpath/actions/workflows/ci.yml" target="_blank" rel="noopener">
-            <img src="https://github.com/softwarity/xpath/actions/workflows/ci.yml/badge.svg" alt="CI" />
+            <img src="https://github.com/softwarity/xpath/actions/workflows/ci.yml/badge.svg" alt="CI status" />
           </a>
         </div>
       </div>
@@ -62,11 +63,12 @@
     <!-- Layout: sidebar nav + content -->
     <div class="doc-layout">
       <aside class="sidebar">
-        <nav class="side-nav">
+        <nav class="side-nav" aria-label="Documentation">
           @for (link of links; track link.path) {
             <a
               [routerLink]="link.path"
               routerLinkActive="active"
+              ariaCurrentWhenActive="page"
               [routerLinkActiveOptions]="{ exact: link.path === '/' }"
               class="side-link"
             >
@@ -77,16 +79,16 @@
         </nav>
       </aside>
 
-      <section class="content">
+      <main id="content" class="content" tabindex="-1">
         <router-outlet />
-      </section>
+      </main>
     </div>
 
     <!-- Footer -->
     <footer class="card-footer">
-      <img src="https://www.softwarity.io/img/softwarity.svg" alt="Softwarity" class="footer-logo" />
+      <img src="https://www.softwarity.io/img/softwarity.svg" alt="" class="footer-logo" />
       <span>Made by</span>
       <a href="https://www.softwarity.io/" target="_blank" rel="noopener">Softwarity</a>
     </footer>
   </div>
-</main>
+</div>

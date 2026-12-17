@@ -19,7 +19,6 @@ pre[class*='language-'] {
   color: #cdd6f4;
   background: none;
   font-family: 'Fira Code', 'JetBrains Mono', 'Courier New', Consolas, monospace;
-  font-size: 0.85em;
   line-height: 1.6;
   text-align: left;
   white-space: pre;
@@ -30,7 +29,9 @@ pre[class*='language-'] {
   hyphens: none;
 }
 
+/* The size is set once, on the block: the code inside inherits it. */
 pre[class*='language-'] {
+  font-size: 0.85em;
   padding: 16px;
   margin: 0 0 16px 0;
   overflow: auto;
@@ -39,22 +40,13 @@ pre[class*='language-'] {
   border: 1px solid #313244;
 }
 
-:not(pre) > code[class*='language-'] {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: #313244;
-  color: #cdd6f4;
-}
-
-/* Tokens — Catppuccin official syntax mapping */
-.token.comment,
-.token.prolog,
-.token.cdata {
+/* Tokens of the grammars this site uses (Rust, TOML, Bash), with the
+   Catppuccin official syntax mapping */
+.token.comment {
   color: #9399b2; /* overlay2 */
   font-style: italic;
 }
 
-.token.doctype,
 .token.punctuation {
   color: #9399b2; /* overlay2 */
 }
@@ -63,7 +55,6 @@ pre[class*='language-'] {
   opacity: 0.7;
 }
 
-.token.tag,
 .token.operator,
 .token.keyword {
   color: #cba6f7; /* mauve */
@@ -77,8 +68,6 @@ pre[class*='language-'] {
 
 .token.string,
 .token.char,
-.token.attr-value,
-.token.regex,
 .token.variable {
   color: #a6e3a1; /* green */
 }
@@ -88,60 +77,32 @@ pre[class*='language-'] {
   color: #89b4fa; /* blue */
 }
 
-.token.atrule,
 .token.builtin,
-.token.attr-name {
+.token.attribute {
   color: #f9e2af; /* yellow */
 }
 
 .token.function,
-.token.class-name {
+.token.class-name,
+.token.macro {
   color: #89b4fa; /* blue */
 }
 
-.token.selector,
-.token.important {
-  color: #f38ba8; /* red */
-  font-weight: bold;
-}
-
-.token.entity,
-.token.url {
+.token.entity {
   color: #94e2d5; /* teal */
 }
 
-.token.deleted {
-  color: #f38ba8; /* red */
-}
-
-.token.inserted {
-  color: #a6e3a1; /* green */
-}
-
-.token.italic {
-  font-style: italic;
-}
-
-.token.bold {
-  font-weight: bold;
-}
-
-/* TypeScript / JavaScript specific extras */
 .token.parameter {
   color: #cdd6f4; /* text */
 }
 
-.token.template-string .token.string {
-  color: #a6e3a1; /* green */
+/* TOML */
+.language-toml .token.table {
+  color: #cba6f7; /* mauve */
 }
 
-.token.template-string .token.interpolation-punctuation {
-  color: #f5c2e7; /* pink */
-}
-
-.token.decorator,
-.token.annotation {
-  color: #fab387; /* peach */
+.language-toml .token.key {
+  color: #89b4fa; /* blue */
 }
 
 /* Bash / shell */

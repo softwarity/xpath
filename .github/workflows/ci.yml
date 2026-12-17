@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '.github/workflows/deploy-doc.yml']
   pull_request:
+  # Weekly: the differential tests with a fresh seed, and a longer fuzz run.
+  schedule:
+    - cron: '17 3 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -12,72 +16,113 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Third-party actions are pinned by commit, with the version in a comment;
+# Dependabot updates both.
 jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: filter
+        name: Classify the changed files
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            files=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          else
+            files=everything
+          fi
+          rust=false; docs=false
+          if [ "$files" = everything ]; then rust=true; docs=true; fi
+          echo "$files" | grep -qv '^docs/' && rust=true
+          echo "$files" | grep -q '^docs/' && docs=true
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "docs=$docs" >> "$GITHUB_OUTPUT"
+
   test:
     name: test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install xmllint
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxml2-utils
+      - run: xmllint --version
       - name: Test
         run: cargo test --all-targets && cargo test --doc
         env:
-          # The differential tests must not be skipped where xmllint exists.
-          XPATH_REQUIRE_XMLLINT: ${{ runner.os != 'Windows' && '1' || '' }}
-          # Generated expressions only against macOS's libxml2 2.9, whose
-          # deviations are fully classified; newer releases (2.12 on the
-          # Windows image, 2.15 on Ubuntu) sort some node-sets out of document
-          # order, which leaks into scalar results. They run the hand-written
-          # expressions.
-          XPATH_DIFF_GENERATED: ${{ runner.os == 'macOS' && '400' || '0' }}
+          # Every image has xmllint (Windows ships it with Git): the
+          # differential tests must run, not skip. Generated expressions run
+          # against libxml2 2.9 only (the test decides from the version).
+          XPATH_REQUIRE_XMLLINT: '1'
 
   msrv:
     name: msrv (1.88)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The MSRV is an input, not the action's ref, so that Dependabot does
       # not "update" it.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: '1.88'
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --lib --tests
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Compiling and the unit tests are what the MSRV is about; the
+      # differential tests run in the other jobs.
+      - run: cargo test --lib --tests -- --skip differential
       - run: cargo test --doc
 
   differential:
     name: differential tests against libxml2
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # macOS ships libxml2 2.9, the reference for the generated expressions.
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: xmllint --version
       - name: Hand-written and 3000 generated expressions per document
         run: cargo test --release --test differential -- --nocapture
         env:
           XPATH_REQUIRE_XMLLINT: '1'
           XPATH_DIFF_GENERATED: '3000'
-          XPATH_DIFF_SEED: ${{ github.run_number }}
+          # A fixed seed for pushes and pull requests, so that a failure
+          # belongs to the change; a new one every week. The report prints it.
+          XPATH_DIFF_SEED: ${{ github.event_name == 'schedule' && github.run_id || '' }}
 
   lint:
     name: clippy, fmt, doc
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo fmt --all --check --manifest-path fuzz/Cargo.toml
       - run: cargo clippy --all-targets -- -D warnings
@@ -86,29 +131,64 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   fuzz:
-    name: fuzz smoke run
+    name: fuzz
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-fuzz
-      - name: Seed corpus from the hand-written expressions
+      # The corpus grows from run to run.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Seed the corpus with the hand-written expressions, alone and on each document
         run: |
           mkdir -p fuzz/corpus/parse_eval
-          grep -v '^#' tests/corpus/expressions.txt | sed 's/  #!.*//' | grep -v '^$' |
-            split -l 1 - fuzz/corpus/parse_eval/seed-
-      - name: Fuzz for 2 minutes
+          grep -v '^#' tests/corpus/expressions.txt | sed 's/  #!.*//' | grep -v '^$' > /tmp/exprs
+          split -l 1 /tmp/exprs fuzz/corpus/parse_eval/seed-
+          for doc in tests/corpus/*.xml; do
+            n=0
+            head -60 /tmp/exprs | while IFS= read -r e; do
+              n=$((n + 1))
+              printf '%s\0%s' "$e" "$(cat "$doc")" > "fuzz/corpus/parse_eval/doc-$(basename "$doc" .xml)-$n"
+            done
+          done
+      - name: Fuzz (2 minutes, 15 on the weekly run)
         run: >
           cargo fuzz run --target x86_64-unknown-linux-gnu parse_eval --
-          -max_total_time=120 -timeout=5 -print_final_stats=1
-      - name: Keep the crashing input
+          -max_total_time=${{ github.event_name == 'schedule' && 900 || 120 }}
+          -timeout=5 -max_len=70000 -dict=fuzz/xpath.dict -print_final_stats=1
+      - name: Keep the failing input
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts
+
+  docs:
+    name: documentation site
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm ci
+        working-directory: docs
+      - run: npm run build -- --base-href /xpath/
+        working-directory: docs

@@ -1,7 +1,7 @@
 import { Component } from '@angular/core';
 import { CodeComponent } from '../code/code.component';
+import type { Row } from './table';
 
-type Row = readonly string[];
 
 @Component({
   selector: 'app-safety',
@@ -44,11 +44,21 @@ type Row = readonly string[];
     <h3>The step budget</h3>
 
     <p>
-      XPath 1.0 has no loops, but nested predicates multiply: <code>{{ heavy }}</code> visits every
-      element once per element. A step is one node visited by an axis, one predicate test, or one node
-      visited while building a string-value. The default budget, ten million steps, takes in the order
-      of a hundred milliseconds and is far beyond what a selector needs. When it runs out, evaluation
-      stops with <code>ErrorKind::LimitExceeded</code>.
+      XPath 1.0 has no loops, but nested predicates multiply, <code>{{ heavy }}</code> visits every
+      element once per element, and string functions can copy a document many times over:
+      <code>{{ amplify }}</code> would build gigabytes. So a step is one node visited, one predicate
+      test, or 16 bytes of string read or produced by a function, a comparison or a conversion. The
+      default budget, ten million steps, takes at most a few hundred milliseconds, allocates at most
+      160 MB of strings, and is far beyond what a selector needs. When it runs out, evaluation stops
+      with <code>ErrorKind::LimitExceeded</code>.
+    </p>
+
+    <p>
+      Steps also stop early where they can, so ordinary documents stay far from the budget:
+      <code>[1]</code> stops an axis at its first node, an existence test (a predicate such as
+      <code>[following-sibling::x]</code>, <code>boolean()</code>, <code>not()</code>,
+      <code>matches()</code>) stops at the first node found, and <code>following</code>,
+      <code>preceding</code> and the sibling axes from many nodes walk the document once.
     </p>
 
     <app-code lang="rust" [code]="budget" />
@@ -56,8 +66,9 @@ type Row = readonly string[];
     <h3>Nesting</h3>
 
     <p>
-      Parentheses, predicates and function arguments may nest up to <code>MAX_NESTING</code> = 64
-      levels; deeper is an <code>ErrorKind::TooDeep</code> error at compile time. That bounds the
+      An expression may nest <code>MAX_NESTING</code> = 64 levels, the whole expression being the
+      first: so at most 63 parentheses, predicates or argument lists inside one another. Deeper is an
+      <code>ErrorKind::TooDeep</code> error at compile time. That bounds the
       recursion of both compilation and evaluation: the deepest expressions need about 300&nbsp;KiB of
       stack in a release build and 1.2&nbsp;MiB in a debug build, within the 2&nbsp;MiB of a tokio worker
       thread. Operator chains and location paths do not nest, so <code>1 + 1 + … + 1</code> with twenty
@@ -67,41 +78,44 @@ type Row = readonly string[];
     <h3>Memory</h3>
 
     <p>
-      Node-sets never hold more nodes than the document has. Strings are borrowed from the document
-      when possible, and no XPath 1.0 function can make a string longer than the expression times the
-      document. Under the fuzzer, without sanitizer, the peak resident memory stays around 40&nbsp;MB.
+      Node-sets never hold more nodes than the document has, and every node they collect is a step.
+      Strings are borrowed from the document when possible, and every byte copied or produced is
+      charged: the default budget allows at most 160&nbsp;MB of strings per evaluation. Under the
+      fuzzer, without sanitizer, the peak resident memory stays around 40&nbsp;MB.
     </p>
   `,
 })
 export class SafetyComponent {
   protected readonly parseOptions: Row[] = [
     ['max_size', '16 MiB', 'longer input is refused before parsing'],
-    ['max_depth', '256', 'deeper element nesting is refused'],
-    ['max_nodes', '1 000 000', 'larger trees are refused while parsing'],
+    ['max_depth', '256', 'deeper element nesting is refused (the root element is at depth 1)'],
+    ['max_nodes', '1 000 000', 'larger trees are refused while parsing (the root node not counted)'],
     ['allow_dtd', 'false', 'any <!DOCTYPE is refused'],
   ];
 
   protected readonly heavy = '//*[count(//*) > 0]';
+  protected readonly amplify = 'concat(/, /, /, …)';
 
   protected readonly parse = `use xpath::{Document, DocumentError, ParseOptions};
 
-let mut options = ParseOptions::default();
-options.max_size = 1024 * 1024;
-options.max_depth = 64;
+let options = ParseOptions::default()
+    .with_max_size(1024 * 1024)
+    .with_max_depth(64);
 
 match Document::parse_with(body, &options) {
     Ok(doc) => { /* evaluate */ }
     Err(DocumentError::TooLarge { size, limit }) => { /* … */ }
-    Err(DocumentError::TooDeep { limit }) => { /* … */ }
-    Err(e) => { /* malformed XML, a DTD, too many nodes */ }
+    Err(DocumentError::TooDeep { limit } | DocumentError::TooManyNodes { limit }) => { /* … */ }
+    Err(DocumentError::DtdNotAllowed) => { /* … */ }
+    Err(e) => { /* malformed XML, or an undeclared entity */ }
 }`;
 
   protected readonly budget = `use xpath::{Context, ErrorKind, Limits};
 
 let ctx = Context::new(&doc).with_limits(Limits::default().with_max_steps(100_000));
-match selector.matches(ctx) {
+let matched = match selector.matches(ctx) {
     Ok(m) => m,
     Err(e) if e.kind() == ErrorKind::LimitExceeded => false, // treat as "no match"
     Err(e) => return Err(e.into()),
-}`;
+};`;
 }
