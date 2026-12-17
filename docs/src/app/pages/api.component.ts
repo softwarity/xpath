@@ -1,0 +1,127 @@
+import { Component } from '@angular/core';
+import { CodeComponent } from '../code/code.component';
+
+type Row = readonly string[];
+
+@Component({
+  selector: 'app-api',
+  imports: [CodeComponent],
+  template: `
+    <h2>API</h2>
+
+    <p>
+      The essentials, type by type. Every public item is documented with an example on
+      <a href="https://docs.rs/xpath" target="_blank" rel="noopener">docs.rs</a>.
+    </p>
+
+    @for (t of types; track t.name) {
+      <h3><code>{{ t.name }}</code></h3>
+      <p>{{ t.about }}</p>
+      <table>
+        <tbody>
+          @for (m of t.members; track m[0]) {
+            <tr><td><code>{{ m[0] }}</code></td><td>{{ m[1] }}</td></tr>
+          }
+        </tbody>
+      </table>
+      @if (t.example) {
+        <app-code lang="rust" [code]="t.example" />
+      }
+    }
+  `,
+})
+export class ApiComponent {
+  protected readonly types: { name: string; about: string; members: Row[]; example?: string }[] = [
+    {
+      name: 'XPath',
+      about:
+        'A compiled expression: Send + Sync, cheap to clone (a reference count). Every evaluation method takes anything that converts into a Context.',
+      members: [
+        ['XPath::compile(&str) -> Result<XPath, Error>', 'compile without namespace bindings (xml is always bound)'],
+        ['XPath::compile_with(&str, &Namespaces) -> Result<XPath, Error>', 'compile, resolving prefixes through the map'],
+        ['evaluate(ctx) -> Result<Value, Error>', 'the result, of whichever type'],
+        ['matches(ctx) -> Result<bool, Error>', 'boolean() of the result: the selector case'],
+        ['string(ctx) -> Result<String, Error>', 'string() of the result'],
+        ['number(ctx) -> Result<f64, Error>', 'number() of the result'],
+        ['nodes(ctx) -> Result<Vec<XPathNode>, Error>', 'the node-set, in document order'],
+        ['source() -> &str', 'the expression text; also Display, Debug and FromStr'],
+      ],
+    },
+    {
+      name: 'Context',
+      about:
+        'The context node, the variable bindings and the limits. A Document, a roxmltree::Document, a roxmltree::Node (or a reference to one) and an XPathNode all convert into a Context with no variables and the default limits.',
+      members: [
+        ['Context::new(node)', 'the context node; position and size are 1'],
+        ['with_variables(&Variables)', 'the values of $variables'],
+        ['with_limits(Limits)', 'replaces the default step budget'],
+      ],
+      example: `let ctx = Context::new(doc.root_element())
+    .with_variables(&vars)
+    .with_limits(Limits::default().with_max_steps(100_000));
+let ok = selector.matches(ctx)?;`,
+    },
+    {
+      name: 'Value',
+      about: 'The four XPath types.',
+      members: [
+        ['Value::Nodes(Vec<XPathNode>)', 'a node-set, in document order, without duplicates'],
+        ['Value::String(String)', 'a string'],
+        ['Value::Number(f64)', 'a number'],
+        ['Value::Boolean(bool)', 'a boolean'],
+        ['to_boolean(), to_number(), to_xpath_string()', 'the XPath conversions'],
+        ['as_nodes(), type_name()', 'the node-set if it is one; "node-set", "string"…'],
+      ],
+    },
+    {
+      name: 'XPathNode',
+      about:
+        'A node of the XPath data model: a roxmltree node, or an attribute or namespace node designated by its element. Copy, and ordered in document order.',
+      members: [
+        ['node_type() -> NodeType', 'Root, Element, Attribute, Namespace, Text, Comment, ProcessingInstruction'],
+        ['name(), local_name(), namespace_uri()', 'the parts of the expanded name'],
+        ['string_value()', 'the string-value of section 5'],
+        ['parent()', 'the parent; the owner element for attributes and namespace nodes'],
+        ['as_node(), attribute(), namespace()', 'the underlying roxmltree node, attribute or binding'],
+      ],
+    },
+    {
+      name: 'Namespaces',
+      about:
+        'Prefix-to-URI bindings for compilation. Unprefixed names always mean the null namespace; xml is always bound.',
+      members: [
+        ['Namespaces::new().with(prefix, uri)', 'builder form'],
+        ['insert(prefix, uri), get(prefix)', 'map form; also FromIterator<(prefix, uri)>'],
+      ],
+    },
+    {
+      name: 'Variables',
+      about:
+        'Values of $variables. A Variables holding only strings, numbers and booleans works with any document.',
+      members: [
+        ['set(name, value)', '$name; the value is anything that converts into a Value (f64, bool, &str, String, Vec<XPathNode>)'],
+        ['set_ns(uri, local, value)', '$p:local, with p bound to uri at compile time'],
+        ['get(name)', 'the bound value'],
+      ],
+    },
+    {
+      name: 'Document',
+      about: 'A parsed document, with limits enforced. Thin wrapper over roxmltree::Document.',
+      members: [
+        ['Document::parse(&str)', 'with the default ParseOptions'],
+        ['Document::parse_with(&str, &ParseOptions)', 'with explicit limits'],
+        ['root(), root_element(), as_roxmltree()', 'access to the tree'],
+        ['From<roxmltree::Document>', 'wraps a tree parsed elsewhere'],
+      ],
+    },
+    {
+      name: 'Error',
+      about: 'Why an expression could not be compiled or evaluated.',
+      members: [
+        ['kind() -> ErrorKind', 'Syntax, UnknownFunction, ArgumentCount, UnknownPrefix, TooDeep, Type, UnknownVariable, LimitExceeded'],
+        ['position() -> Option<usize>', 'byte offset in the expression; None only for LimitExceeded'],
+        ['message() -> &str', 'the description; Display adds "at byte N"'],
+      ],
+    },
+  ];
+}

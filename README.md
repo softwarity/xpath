@@ -3,6 +3,8 @@
 A complete, spec-conformant [XPath 1.0](https://www.w3.org/TR/1999/REC-xpath-19991116/)
 evaluator for Rust, over the read-only [`roxmltree`](https://crates.io/crates/roxmltree) tree.
 
+**Documentation: <https://softwarity.github.io/xpath/>** · API: <https://docs.rs/xpath>
+
 - The whole XPath 1.0 language: 13 axes, abbreviated syntax, predicates, every
   operator, variables, the four data types with their exact conversion and
   comparison rules, and the 27 functions of the core library.
