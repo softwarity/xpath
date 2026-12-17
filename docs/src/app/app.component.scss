@@ -1,10 +1,10 @@
-$narrow: 900px;
-$phone: 768px;
+@use '../styles/breakpoints' as bp;
 
 .skip-link {
   position: absolute;
   left: 16px;
-  top: -48px;
+  top: 16px;
+  transform: translateY(-200%);
   padding: 8px 16px;
   background-color: var(--bg-secondary);
   border: 1px solid var(--accent-blue);
@@ -13,7 +13,7 @@ $phone: 768px;
   z-index: 10;
 
   &:focus {
-    top: 16px;
+    transform: none;
   }
 }
 
@@ -50,11 +50,6 @@ $phone: 768px;
   gap: 16px;
 }
 
-.card-header-badges {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 
 .header-left {
   display: flex;
@@ -120,7 +115,12 @@ $phone: 768px;
   border-radius: 6px;
   color: var(--text-secondary);
   font-size: 14px;
-  transition: all 0.2s;
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      background-color 0.2s,
+      border-color 0.2s,
+      color 0.2s;
+  }
 
   &:hover,
   &:focus-visible {
@@ -177,7 +177,12 @@ $phone: 768px;
   color: var(--text-secondary);
   font-size: 14px;
   border: 1px solid transparent;
-  transition: all 0.15s;
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      background-color 0.15s,
+      border-color 0.15s,
+      color 0.15s;
+  }
 
   &:hover,
   &:focus-visible {
@@ -221,11 +226,11 @@ $phone: 768px;
 
   a {
     color: var(--text-muted);
-    transition: color 0.2s;
+    text-decoration: underline;
+    text-underline-offset: 2px;
 
     &:hover {
       color: var(--accent-blue);
-      text-decoration: none;
     }
   }
 }
@@ -236,7 +241,7 @@ $phone: 768px;
 }
 
 // Below this width the sidebar goes above the content.
-@media (max-width: $narrow) {
+@media (max-width: bp.$narrow) {
   .doc-layout {
     grid-template-columns: 1fr;
   }
@@ -252,7 +257,7 @@ $phone: 768px;
   }
 }
 
-@media (max-width: $phone) {
+@media (max-width: bp.$phone) {
   .card-container {
     padding: 1.5rem;
     border-radius: 8px;

@@ -1,11 +1,12 @@
-@use '@angular/material' as mat;
+@use 'styles/breakpoints' as bp;
 @use 'styles/prism-catppuccin-mocha';
+// The Material Icons font, served with the site rather than from Google.
+@use 'material-icons/iconfont/filled.css';
 
 // Material 3 Theme — violet palette to match Softwarity look
 // The site is always dark: the root's colour scheme sets the scrollbars and
 // the canvas too.
 html {
-  @include mat.theme((color: mat.$violet-palette));
   color-scheme: dark;
 }
 
@@ -150,10 +151,8 @@ table {
 
   td {
     color: var(--text-secondary);
-
-    code {
-      white-space: nowrap;
-    }
+    // Long signatures break anywhere rather than widen the page.
+    overflow-wrap: anywhere;
   }
 
   tbody tr:hover {
@@ -162,7 +161,7 @@ table {
 }
 
 // Wide tables scroll inside the page on narrow screens.
-@media (max-width: 900px) {
+@media (max-width: bp.$narrow) {
   table {
     display: block;
     overflow-x: auto;

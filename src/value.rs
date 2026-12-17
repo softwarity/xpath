@@ -210,10 +210,8 @@ impl<'a, 'input> Variables<'a, 'input> {
         local: &str,
         value: impl Into<Value<'a, 'input>>,
     ) -> &mut Self {
-        self.map.insert(
-            format!("{{{namespace_uri}}}{local}"),
-            normalize(value.into()),
-        );
+        self.map
+            .insert(expanded_name(namespace_uri, local), normalize(value.into()));
         self
     }
 
@@ -240,6 +238,11 @@ impl<'a, 'input> Variables<'a, 'input> {
     pub fn get(&self, name: &str) -> Option<&Value<'a, 'input>> {
         self.map.get(name)
     }
+}
+
+/// The key of a variable in a namespace: Clark notation, `{uri}local`.
+pub(crate) fn expanded_name(namespace_uri: &str, local: &str) -> String {
+    format!("{{{namespace_uri}}}{local}")
 }
 
 fn normalize<'a, 'input>(value: Value<'a, 'input>) -> Value<'a, 'input> {

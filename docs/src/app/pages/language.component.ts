@@ -28,7 +28,7 @@ import type { Row } from './table';
 
     <div class="callout">
       In a reverse axis, <code>[1]</code> is the nearest node: <code>ancestor::*[1]</code> is the
-      parent. Attributes and namespace nodes come after their element and before its children in
+      nearest element ancestor. Attributes and namespace nodes come after their element and before its children in
       document order, so the <code>following</code> axis of an attribute includes the element's
       children.
     </div>

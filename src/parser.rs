@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::ast::{Axis, BinOp, Expr, Func, NodeTest, NodeTypeTest, Step, Type};
-use crate::error::{Error, ErrorKind};
+use crate::error::{Error, ErrorKind, quoted};
 use crate::lexer::{Lexer, Op, QName, Tok, Token};
 use crate::namespaces::Namespaces;
 
@@ -32,7 +32,8 @@ type R<T> = Result<T, Error>;
 
 struct Parser<'s, 'n> {
     lexer: Lexer<'s>,
-    /// The current token; the lexer is one token ahead of nothing else.
+    /// The current token (one token of lookahead): the lexer has not read
+    /// past it.
     cur: Token<'s>,
     ns: &'n Namespaces,
     depth: usize,
@@ -149,7 +150,7 @@ impl<'s> Parser<'s, '_> {
             Error::new(
                 ErrorKind::UnknownPrefix,
                 pos,
-                format!("namespace prefix '{prefix}' is not declared"),
+                format!("namespace prefix '{}' is not declared", quoted(prefix)),
             )
         })
     }
@@ -404,9 +405,12 @@ impl<'s> Parser<'s, '_> {
         let pos = self.pos();
         match self.peek() {
             Tok::NameTest(QName { prefix, local }) => {
+                // Resolved before reading on, so that an undeclared prefix is
+                // reported before an error further right.
+                let ns = prefix.map(|p| self.resolve(p, pos)).transpose()?;
                 self.bump()?;
                 Ok(NodeTest::Name {
-                    ns: prefix.map(|p| self.resolve(p, pos)).transpose()?,
+                    ns,
                     local: local.map(Arc::from),
                 })
             }
@@ -446,11 +450,13 @@ impl<'s> Parser<'s, '_> {
         let pos = self.pos();
         match self.peek() {
             Tok::Variable(QName { prefix, local }) => {
-                self.bump()?;
                 let name = match prefix {
-                    Some(p) => Arc::from(format!("{{{}}}{local}", self.resolve(p, pos)?)),
+                    Some(p) => {
+                        Arc::from(crate::value::expanded_name(&self.resolve(p, pos)?, local))
+                    }
                     None => Arc::from(local),
                 };
+                self.bump()?;
                 Ok(Expr::Variable { name, pos })
             }
             Tok::LParen => {
@@ -479,7 +485,8 @@ impl<'s> Parser<'s, '_> {
             .then(|| Func::from_name(local))
             .flatten()
             .ok_or_else(|| {
-                let shown = prefix.map_or_else(|| local.to_string(), |p| format!("{p}:{local}"));
+                let shown =
+                    quoted(&prefix.map_or_else(|| local.to_string(), |p| format!("{p}:{local}")));
                 Error::new(
                     ErrorKind::UnknownFunction,
                     pos,
@@ -500,13 +507,17 @@ impl<'s> Parser<'s, '_> {
                 self.bump()?;
             }
         }
-        self.expect(Tok::RParen, "')' or ','")?;
-        check_arity(func, local, args.len(), pos)?;
-        if func.wants_node_set() {
-            for (arg, &p) in args.iter().zip(&arg_pos) {
-                require_node_set(arg, p, &format!("the argument of {local}()"))?;
+        // Checked before reading past ')', so that these errors, to its left,
+        // come before any error after it.
+        if self.peek() == Tok::RParen {
+            check_arity(func, local, args.len(), pos)?;
+            if func.wants_node_set() {
+                for (arg, &p) in args.iter().zip(&arg_pos) {
+                    require_node_set(arg, p, &format!("the argument of {local}()"))?;
+                }
             }
         }
+        self.expect(Tok::RParen, "')' or ','")?;
         Ok(Expr::Call {
             func,
             args,

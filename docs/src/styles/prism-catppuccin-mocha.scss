@@ -72,12 +72,10 @@ pre[class*='language-'] {
   color: #a6e3a1; /* green */
 }
 
-.token.property,
-.token.symbol {
+.token.property {
   color: #89b4fa; /* blue */
 }
 
-.token.builtin,
 .token.attribute {
   color: #f9e2af; /* yellow */
 }
@@ -106,10 +104,6 @@ pre[class*='language-'] {
 }
 
 /* Bash / shell */
-.language-bash .token.function {
-  color: #89b4fa; /* blue */
-}
-
 .language-bash .token.operator {
   color: #f5c2e7; /* pink */
 }

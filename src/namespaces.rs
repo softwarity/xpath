@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::lexer::{is_name_char, is_name_start};
+
 /// The namespace URI permanently bound to the `xml` prefix.
 ///
 /// ```
@@ -47,8 +49,10 @@ impl Namespaces {
     }
 
     /// Binds `prefix` to `uri`, returning the URI it was bound to before.
-    /// Binding `xml` to another URI than [`XML_NAMESPACE`], or binding the
-    /// empty prefix or `xmlns`, is ignored (and returns `None`).
+    /// A binding that no expression could use, or that XML forbids, is
+    /// ignored (and returns `None`): a prefix that is not an NCName (the
+    /// empty prefix included), `xmlns`, an empty URI, and `xml` bound to
+    /// another URI than [`XML_NAMESPACE`].
     ///
     /// ```
     /// # use xpath::{Namespaces, XML_NAMESPACE};
@@ -65,11 +69,15 @@ impl Namespaces {
     /// ```
     pub fn insert(&mut self, prefix: impl Into<String>, uri: impl Into<String>) -> Option<String> {
         let (prefix, uri) = (prefix.into(), uri.into());
-        let reserved = match prefix.as_str() {
-            "" | "xmlns" => true,
-            "xml" => uri != XML_NAMESPACE,
-            _ => false,
-        };
+        let mut chars = prefix.chars();
+        let ncname = chars.next().is_some_and(is_name_start) && chars.all(is_name_char);
+        let reserved = !ncname
+            || uri.is_empty()
+            || match prefix.as_str() {
+                "xmlns" => true,
+                "xml" => uri != XML_NAMESPACE,
+                _ => false,
+            };
         if reserved {
             return None;
         }

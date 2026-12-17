@@ -1,5 +1,7 @@
-import { Component, CUSTOM_ELEMENTS_SCHEMA } from '@angular/core';
-import { RouterOutlet, RouterLink, RouterLinkActive } from '@angular/router';
+import { Component, CUSTOM_ELEMENTS_SCHEMA, DestroyRef, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { filter, skip } from 'rxjs';
+import { NavigationEnd, Router, RouterOutlet, RouterLink, RouterLinkActive } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
 
 interface DocLink {
@@ -16,6 +18,18 @@ interface DocLink {
   styleUrl: './app.component.scss',
 })
 export class AppComponent {
+  constructor() {
+    // After a navigation (not the first page load), the content takes the
+    // focus, so that a screen reader reads the new page.
+    inject(Router)
+      .events.pipe(
+        filter((e) => e instanceof NavigationEnd),
+        skip(1),
+        takeUntilDestroyed(inject(DestroyRef)),
+      )
+      .subscribe(() => document.getElementById('content')?.focus({ preventScroll: true }));
+  }
+
   /** The skip link: focus the content without changing the route. */
   protected skipToContent(event: Event): void {
     event.preventDefault();

@@ -1,25 +1,11 @@
 //! Location steps: the 13 axes, node tests, predicates, and existence tests
 //! that stop at the first node.
 
-use std::collections::{HashMap, HashSet};
-
 use roxmltree::{Document as Tree, Node, NodeId};
 
 use crate::ast::{Axis, Expr, NodeTest, Step, Type};
-use crate::eval::{Ctx, Eval, R, Val};
+use crate::eval::{Ctx, Eval, R, Val, path_start};
 use crate::node::{NodeType, XPathNode};
-
-/// Index of the first node after the subtree of `node`, in document order.
-fn subtree_end(node: Node<'_, '_>) -> u32 {
-    let mut n = Some(node);
-    while let Some(cur) = n {
-        if let Some(s) = cur.next_sibling() {
-            return s.id().get();
-        }
-        n = cur.parent();
-    }
-    u32::MAX
-}
 
 /// Identity of a node's document, to tell apart node ids of different trees.
 fn document_of(n: XPathNode<'_, '_>) -> usize {
@@ -97,19 +83,71 @@ fn leading_position(predicates: &[Expr]) -> Option<usize> {
     }
 }
 
-/// Nodes collected by an axis, stopping at `limit`.
-struct Collector<'v, 'a, 'input> {
+/// Where an axis puts the nodes it selects, and when it stops.
+struct Collector<'v, 'p, 'a, 'input> {
     out: &'v mut Vec<XPathNode<'a, 'input>>,
+    /// The axis stops once `out` holds this many nodes.
     limit: usize,
+    /// Position-independent predicates a node must pass to be collected,
+    /// tested as the axis reaches it.
+    filter: &'p [Expr],
 }
 
-impl Collector<'_, '_, '_> {
+impl<'v, 'a, 'input> Collector<'v, '_, 'a, 'input> {
+    /// Every node, in axis order.
+    fn all(out: &'v mut Vec<XPathNode<'a, 'input>>) -> Self {
+        Collector {
+            out,
+            limit: usize::MAX,
+            filter: &[],
+        }
+    }
+
     fn full(&self) -> bool {
         self.out.len() >= self.limit
     }
 }
 
+/// Sorts `nodes` in document order and removes duplicates. The stable sort
+/// is adaptive: nodes collected from several context nodes come in sorted
+/// runs, which it merges instead of sorting from scratch.
+pub(crate) fn normalize(nodes: &mut Vec<XPathNode<'_, '_>>) {
+    if !nodes.is_sorted() {
+        nodes.sort();
+    }
+    nodes.dedup();
+    if nodes.capacity() > 2 * nodes.len() + 64 {
+        nodes.shrink_to_fit();
+    }
+}
+
 impl<'a, 'input> Eval<'_, 'a, 'input> {
+    /// Index of the first node after the subtree of `node`, in document
+    /// order: one step per ancestor climbed.
+    fn subtree_end(&mut self, node: Node<'a, 'input>) -> R<u32> {
+        let mut n = Some(node);
+        while let Some(cur) = n {
+            self.tick()?;
+            if let Some(s) = cur.next_sibling() {
+                return Ok(s.id().get());
+            }
+            n = cur.parent();
+        }
+        Ok(u32::MAX)
+    }
+
+    /// Where `following` starts: after the node's subtree, or, for an
+    /// attribute or namespace node, right after its owner element (whose
+    /// children follow its attributes).
+    fn following_start(&mut self, n: XPathNode<'a, 'input>) -> R<u32> {
+        let tree = n.tree_node();
+        if n.is_tree() {
+            self.subtree_end(tree)
+        } else {
+            Ok(tree.id().get().saturating_add(1))
+        }
+    }
+
     pub(crate) fn steps(
         &mut self,
         steps: &[Step],
@@ -130,15 +168,20 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         input: &[XPathNode<'a, 'input>],
     ) -> R<Vec<XPathNode<'a, 'input>>> {
         let plain = step.predicates.is_empty();
-        if plain
-            && input.len() > 1
-            && let Some(out) = self.merged_step(step, input)?
-        {
-            return Ok(out);
+        if plain && input.len() > 1 {
+            match step.axis {
+                Axis::Following => return self.merged_following(&step.test, input),
+                Axis::Preceding => return self.merged_preceding(&step.test, input),
+                Axis::FollowingSibling | Axis::PrecedingSibling => {
+                    return self.merged_siblings(step.axis, &step.test, input);
+                }
+                _ => {}
+            }
         }
         let limit = leading_position(&step.predicates).unwrap_or(usize::MAX);
         let mut out = Vec::new();
         let mut buf = Vec::new();
+        let mut distinct = 0;
         // Without predicates, the descendants of a context node inside an
         // earlier context node's subtree (of the same document) are already in.
         let skip_nested = plain && matches!(step.axis, Axis::Descendant | Axis::DescendantOrSelf);
@@ -149,136 +192,109 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                 if covered.is_some_and(|(d, end)| d == doc && id < end) {
                     continue;
                 }
-                covered = Some((doc, subtree_end(n.tree_node())));
+                covered = Some((doc, self.subtree_end(n.tree_node())?));
             }
             buf.clear();
-            self.axis(
-                step.axis,
-                &step.test,
-                n,
-                &mut Collector {
-                    out: &mut buf,
-                    limit,
-                },
-            )?;
+            let mut c = Collector {
+                out: &mut buf,
+                limit,
+                filter: &[],
+            };
+            self.axis(step.axis, &step.test, n, &mut c)?;
             if !plain {
                 self.predicates(&step.predicates, &mut buf)?;
             }
             if step.axis.is_reverse() {
                 buf.reverse();
             }
-            if out.is_empty() {
-                std::mem::swap(&mut out, &mut buf);
-            } else {
-                out.extend_from_slice(&buf);
+            out.extend_from_slice(&buf);
+            // Duplicates go as the result grows, so that it never holds much
+            // more than the distinct nodes it selects.
+            if input.len() > 1 && out.len() > 2 * distinct + 1024 {
+                normalize(&mut out);
+                distinct = out.len();
             }
         }
         if input.len() > 1 {
-            if !out.is_sorted() {
-                out.sort_unstable();
-            }
-            out.dedup();
+            normalize(&mut out);
         }
         Ok(out)
     }
 
-    /// A step without predicates from several context nodes, on an axis where
-    /// one context node per document (or per parent) selects all the others
-    /// select: `following` from the earliest, `preceding` from the latest,
-    /// `following-sibling` from the first child of each parent and
-    /// `preceding-sibling` from the last. `None` for the other axes.
-    fn merged_step(
+    /// `following` from several nodes: every node from the earliest start on,
+    /// per document (the input is sorted by document first).
+    fn merged_following(
         &mut self,
-        step: &Step,
+        test: &NodeTest,
         input: &[XPathNode<'a, 'input>],
-    ) -> R<Option<Vec<XPathNode<'a, 'input>>>> {
+    ) -> R<Vec<XPathNode<'a, 'input>>> {
         let mut out = Vec::new();
-        let all = usize::MAX;
-        match step.axis {
-            Axis::Following => {
-                // following(n) is every node from the end of n's subtree (the
-                // owner's id + 1 for attributes and namespaces): the union
-                // starts at the smallest such start, per document.
-                let mut starts: HashMap<usize, (Node<'a, 'input>, u32)> = HashMap::new();
-                for &n in input {
-                    let tree = n.tree_node();
-                    let start = if n.is_tree() {
-                        subtree_end(tree)
-                    } else {
-                        tree.id().get() + 1
-                    };
-                    let e = starts.entry(document_of(n)).or_insert((tree, start));
-                    e.1 = e.1.min(start);
-                }
-                for (node, start) in starts.into_values() {
-                    let mut c = Collector {
-                        out: &mut out,
-                        limit: all,
-                    };
-                    self.following_from(node.document(), start, &step.test, &mut c)?;
-                }
+        for group in input.chunk_by(|a, b| document_of(*a) == document_of(*b)) {
+            let mut start = u32::MAX;
+            for &n in group {
+                start = start.min(self.following_start(n)?);
             }
-            Axis::Preceding => {
-                // Every node preceding an earlier context node precedes the
-                // last one too (it cannot be one of the last one's
-                // ancestors), so the union is preceding(last), per document.
-                let mut last: HashMap<usize, XPathNode<'a, 'input>> = HashMap::new();
-                for &n in input {
-                    let e = last.entry(document_of(n)).or_insert(n);
-                    if n.tree_node().id().get() > e.tree_node().id().get() {
-                        *e = n;
-                    }
-                }
-                for n in last.into_values() {
-                    let mut buf = Vec::new();
-                    self.preceding(
-                        n,
-                        &step.test,
-                        &mut Collector {
-                            out: &mut buf,
-                            limit: all,
-                        },
-                    )?;
-                    out.extend(buf.into_iter().rev());
-                }
-            }
-            Axis::FollowingSibling | Axis::PrecedingSibling => {
-                let forward = step.axis == Axis::FollowingSibling;
-                let mut chosen: HashMap<(usize, NodeId), XPathNode<'a, 'input>> = HashMap::new();
-                for &n in input.iter().filter(|n| n.is_tree()) {
-                    let Some(parent) = n.tree_node().parent() else {
-                        continue;
-                    };
-                    let key = (document_of(n), parent.id());
-                    // Input is in document order: keep the first or the last.
-                    if forward {
-                        chosen.entry(key).or_insert(n);
-                    } else {
-                        chosen.insert(key, n);
-                    }
-                }
-                for n in chosen.into_values() {
-                    let mut buf = Vec::new();
-                    self.axis(
-                        step.axis,
-                        &step.test,
-                        n,
-                        &mut Collector {
-                            out: &mut buf,
-                            limit: all,
-                        },
-                    )?;
-                    if !forward {
-                        buf.reverse();
-                    }
-                    out.extend(buf);
-                }
-            }
-            _ => return Ok(None),
+            let doc = group[0].tree_node().document();
+            self.following_from(doc, start, test, &mut Collector::all(&mut out))?;
         }
-        out.sort_unstable();
-        out.dedup();
-        Ok(Some(out))
+        normalize(&mut out);
+        Ok(out)
+    }
+
+    /// `preceding` from several nodes: every node preceding an earlier
+    /// context node precedes the last one too (it cannot be one of the last
+    /// one's ancestors), so the union is preceding(last), per document.
+    fn merged_preceding(
+        &mut self,
+        test: &NodeTest,
+        input: &[XPathNode<'a, 'input>],
+    ) -> R<Vec<XPathNode<'a, 'input>>> {
+        let mut out = Vec::new();
+        for group in input.chunk_by(|a, b| document_of(*a) == document_of(*b)) {
+            let last = group[group.len() - 1];
+            let mut buf = Vec::new();
+            self.preceding(last, test, &mut Collector::all(&mut buf))?;
+            out.extend(buf.into_iter().rev());
+        }
+        normalize(&mut out);
+        Ok(out)
+    }
+
+    /// Sibling axes from several nodes: the first child of each parent among
+    /// the context nodes selects all the following siblings the others do,
+    /// and the last one all the preceding siblings.
+    fn merged_siblings(
+        &mut self,
+        axis: Axis,
+        test: &NodeTest,
+        input: &[XPathNode<'a, 'input>],
+    ) -> R<Vec<XPathNode<'a, 'input>>> {
+        let forward = axis == Axis::FollowingSibling;
+        let mut chosen: Vec<((usize, u32), XPathNode<'a, 'input>)> = Vec::new();
+        for &n in input {
+            self.tick()?;
+            if let (true, Some(parent)) = (n.is_tree(), n.tree_node().parent()) {
+                chosen.push(((document_of(n), parent.id().get()), n));
+            }
+        }
+        // Stable: within a parent, nodes stay in document order.
+        chosen.sort_by_key(|(key, _)| *key);
+        if !forward {
+            chosen.reverse();
+        }
+        chosen.dedup_by_key(|(key, _)| *key);
+        let mut out = Vec::new();
+        let mut buf = Vec::new();
+        for (_, n) in chosen {
+            buf.clear();
+            self.axis(axis, test, n, &mut Collector::all(&mut buf))?;
+            if !forward {
+                buf.reverse();
+            }
+            out.extend_from_slice(&buf);
+        }
+        normalize(&mut out);
+        Ok(out)
     }
 
     pub(crate) fn predicates(
@@ -342,20 +358,16 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
     }
 
     /// `boolean(e)` for a node-set expression, without building the node-set
-    /// when it is a location path: the last step stops at its first node.
+    /// when it is a location path: its last step stops at the first node it
+    /// selects.
     pub(crate) fn exists(&mut self, e: &Expr, c: Ctx<'a, 'input>) -> R<bool> {
+        self.tick()?;
         match e {
             Expr::Path { absolute, steps } => {
-                let start = if *absolute {
-                    XPathNode::tree(c.node.tree_node().document().root())
-                } else {
-                    c.node
-                };
-                self.steps_exist(steps, vec![start])
+                self.steps_exist(steps, vec![path_start(*absolute, c)])
             }
             Expr::PathFrom { base, steps, pos } => {
-                let v = self.eval(base, c)?;
-                let nodes = Self::node_set(v, *pos, "the left side of '/'")?;
+                let nodes = self.path_base(base, *pos, c)?;
                 self.steps_exist(steps, nodes)
             }
             Expr::Union(items) => {
@@ -384,56 +396,29 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
             return Ok(!nodes.is_empty());
         };
         let nodes = self.steps(init, nodes)?;
-        let independent = last.predicates.iter().all(Expr::is_position_independent);
+        let preds = &last.predicates[..];
+        // Without predicates, or with predicates that ignore positions, the
+        // first node the axis reaches that passes them settles it.
+        let independent = preds.iter().all(Expr::is_position_independent);
+        let (limit, filter) = if independent {
+            (1, preds)
+        } else {
+            (leading_position(preds).unwrap_or(usize::MAX), &[][..])
+        };
         let mut buf = Vec::new();
         for &n in &nodes {
             buf.clear();
-            if last.predicates.is_empty() {
-                self.axis(
-                    last.axis,
-                    &last.test,
-                    n,
-                    &mut Collector {
-                        out: &mut buf,
-                        limit: 1,
-                    },
-                )?;
-                if !buf.is_empty() {
-                    return Ok(true);
-                }
-            } else if independent {
-                // Positions play no part: test the candidates one by one.
-                let limit = usize::MAX;
-                self.axis(
-                    last.axis,
-                    &last.test,
-                    n,
-                    &mut Collector {
-                        out: &mut buf,
-                        limit,
-                    },
-                )?;
-                for &candidate in &buf {
-                    self.tick()?;
-                    if self.all_hold(&last.predicates, candidate)? {
-                        return Ok(true);
-                    }
-                }
-            } else {
-                let limit = leading_position(&last.predicates).unwrap_or(usize::MAX);
-                self.axis(
-                    last.axis,
-                    &last.test,
-                    n,
-                    &mut Collector {
-                        out: &mut buf,
-                        limit,
-                    },
-                )?;
-                self.predicates(&last.predicates, &mut buf)?;
-                if !buf.is_empty() {
-                    return Ok(true);
-                }
+            let mut c = Collector {
+                out: &mut buf,
+                limit,
+                filter,
+            };
+            self.axis(last.axis, &last.test, n, &mut c)?;
+            if !independent {
+                self.predicates(preds, &mut buf)?;
+            }
+            if !buf.is_empty() {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -456,16 +441,28 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
 
     // ---- axes ----------------------------------------------------------
 
+    /// Collects `n` if it passes the collector's filter.
+    fn collect(
+        &mut self,
+        n: XPathNode<'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
+    ) -> R<()> {
+        if c.filter.is_empty() || self.all_hold(c.filter, n)? {
+            c.out.push(n);
+        }
+        Ok(())
+    }
+
     #[inline]
     fn push_tree(
         &mut self,
         test: &NodeTest,
         n: Node<'a, 'input>,
-        c: &mut Collector<'_, 'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         self.tick()?;
         if test_tree(test, n) {
-            c.out.push(XPathNode::tree(n));
+            self.collect(XPathNode::tree(n), c)?;
         }
         Ok(())
     }
@@ -477,14 +474,14 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         axis: Axis,
         test: &NodeTest,
         n: XPathNode<'a, 'input>,
-        c: &mut Collector<'_, 'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         let tree = n.tree_node();
         match axis {
             Axis::SelfAxis | Axis::DescendantOrSelf | Axis::AncestorOrSelf => {
                 self.tick()?;
                 if test_node(test, n, axis) {
-                    c.out.push(n);
+                    self.collect(n, c)?;
                 }
                 match axis {
                     Axis::DescendantOrSelf => self.descendants(n, test, c),
@@ -528,13 +525,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                 Ok(())
             }
             Axis::Following => {
-                // After the node's subtree; for an attribute or namespace
-                // node, that includes the owner element's descendants.
-                let start = if n.is_tree() {
-                    subtree_end(tree)
-                } else {
-                    tree.id().get() + 1
-                };
+                let start = self.following_start(n)?;
                 self.following_from(tree.document(), start, test, c)
             }
             Axis::Preceding => self.preceding(n, test, c),
@@ -547,7 +538,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         &mut self,
         n: XPathNode<'a, 'input>,
         test: &NodeTest,
-        c: &mut Collector<'_, 'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         if n.is_tree() {
             for d in n.tree_node().descendants().skip(1) {
@@ -564,7 +555,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         &mut self,
         n: XPathNode<'a, 'input>,
         test: &NodeTest,
-        c: &mut Collector<'_, 'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         let mut p = n.parent().map(|p| p.tree_node());
         while let Some(a) = p {
@@ -583,7 +574,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         doc: &'a Tree<'input>,
         start: u32,
         test: &NodeTest,
-        c: &mut Collector<'_, 'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         let mut id = start;
         while id < u32::MAX && !c.full() {
@@ -602,7 +593,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         &mut self,
         n: XPathNode<'a, 'input>,
         test: &NodeTest,
-        c: &mut Collector<'_, 'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         let tree = n.tree_node();
         let doc = tree.document();
@@ -626,7 +617,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         &mut self,
         n: XPathNode<'a, 'input>,
         test: &NodeTest,
-        c: &mut Collector<'_, 'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         let tree = n.tree_node();
         if n.is_tree() && tree.is_element() {
@@ -636,20 +627,20 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                 }
                 self.tick()?;
                 if test_other(test, non_empty(a.namespace()), a.name(), true) {
-                    c.out.push(XPathNode::attribute_of(tree, i));
+                    self.collect(XPathNode::attribute_of(tree, i), c)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// The implicit `xml` binding, then roxmltree's in-scope bindings minus
-    /// `xmlns=""` undeclarations.
+    /// The implicit `xml` binding, then roxmltree's in-scope bindings (one
+    /// per prefix) minus `xmlns=""` undeclarations.
     fn namespaces(
         &mut self,
         n: XPathNode<'a, 'input>,
         test: &NodeTest,
-        c: &mut Collector<'_, 'a, 'input>,
+        c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         let tree = n.tree_node();
         if !(n.is_tree() && tree.is_element()) {
@@ -657,20 +648,15 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         }
         self.tick()?;
         if test_other(test, None, "xml", true) {
-            c.out.push(XPathNode::xml_namespace_of(tree));
+            self.collect(XPathNode::xml_namespace_of(tree), c)?;
         }
-        let mut seen = HashSet::new();
         for (i, ns) in tree.namespaces().enumerate() {
             if c.full() {
                 break;
             }
             self.tick()?;
-            // roxmltree lists each in-scope prefix once; the set is a guard.
-            if ns.uri().is_empty() || !seen.insert(ns.name()) {
-                continue;
-            }
-            if test_other(test, None, ns.name().unwrap_or(""), true) {
-                c.out.push(XPathNode::namespace_entry_of(tree, i));
+            if !ns.uri().is_empty() && test_other(test, None, ns.name().unwrap_or(""), true) {
+                self.collect(XPathNode::namespace_entry_of(tree, i), c)?;
             }
         }
         Ok(())

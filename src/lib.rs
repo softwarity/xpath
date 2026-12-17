@@ -151,18 +151,25 @@ impl XPath {
         &self.inner.source
     }
 
-    fn run<'c, 'a: 'c, 'input: 'a, T>(
-        &self,
+    /// The evaluator and the context of an evaluation at `context`.
+    fn start<'c, 'a: 'c, 'input: 'a>(
         context: impl Into<Context<'c, 'a, 'input>>,
-        finish: impl FnOnce(&mut Eval<'c, 'a, 'input>, Val<'a, 'input>) -> Result<T, Error>,
-    ) -> Result<T, Error> {
+    ) -> (Eval<'c, 'a, 'input>, Ctx<'a, 'input>) {
         let context = context.into();
-        let mut eval = Eval::new(&context);
         let ctx = Ctx {
             node: context.node(),
             pos: 1,
             size: 1,
         };
+        (Eval::new(&context), ctx)
+    }
+
+    fn run<'c, 'a: 'c, 'input: 'a, T>(
+        &self,
+        context: impl Into<Context<'c, 'a, 'input>>,
+        finish: impl FnOnce(&mut Eval<'c, 'a, 'input>, Val<'a, 'input>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let (mut eval, ctx) = Self::start(context);
         let v = eval.eval(&self.inner.expr, ctx)?;
         finish(&mut eval, v)
     }
@@ -210,13 +217,7 @@ impl XPath {
         &self,
         context: impl Into<Context<'c, 'a, 'input>>,
     ) -> Result<bool, Error> {
-        let context = context.into();
-        let mut eval = Eval::new(&context);
-        let ctx = Ctx {
-            node: context.node(),
-            pos: 1,
-            size: 1,
-        };
+        let (mut eval, ctx) = Self::start(context);
         // A node-set result stops at its first node.
         eval.truth(&self.inner.expr, ctx)
     }

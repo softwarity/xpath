@@ -1,5 +1,5 @@
-//! Criterion benchmarks: compile once, evaluate on a small (about 1 KB,
-//! a typical message body) and a medium (about 100 KB) document.
+//! Criterion benchmarks: compile once, evaluate on a small (633 bytes, a
+//! typical message body) and a medium (88 KB) document.
 //!
 //! Run with `cargo bench`. Evaluation throughput is in evaluations per
 //! second, parsing plus matching in bytes of document per second.

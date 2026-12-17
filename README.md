@@ -11,10 +11,11 @@ evaluator for Rust, over the read-only [`roxmltree`](https://crates.io/crates/ro
 - Compile once, evaluate many times: a compiled `XPath` is `Send + Sync`, and
   cloning it is cheap.
 - Safe on untrusted input: no `unsafe`, no panics, errors with byte
-  positions, bounded document size, depth and node count, DTDs refused by
-  default, external entities never fetched, and a step budget per evaluation
-  that counts nodes visited and bytes of strings, so neither time nor memory
-  can run away.
+  positions, bounded document size, depth, node count, namespace
+  declarations and attributes per element, DTDs refused by default, external
+  entities never fetched, and a step budget per evaluation that counts nodes
+  visited, parts of the expression evaluated and bytes of strings, so neither
+  time nor memory can run away.
 - One runtime dependency: `roxmltree`.
 
 ## Usage

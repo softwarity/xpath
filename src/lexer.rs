@@ -1,10 +1,10 @@
 //! Tokenizer for XPath 1.0 expressions (section 3.7 of the Recommendation),
 //! including the context-dependent disambiguation rules for `*` and
 //! operator names. Tokens are produced one at a time, as the parser asks for
-//! them, so the first error reported is the leftmost one.
+//! them, so that a lexical error never hides a syntax error to its left.
 
 use crate::ast::{Axis, NodeTypeTest};
-use crate::error::{Error, ErrorKind};
+use crate::error::{Error, ErrorKind, quoted};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -250,7 +250,7 @@ impl<'s> Lexer<'s> {
             _ => Err(Error::new(
                 ErrorKind::Syntax,
                 start,
-                format!("unexpected character '{c}'"),
+                format!("unexpected character '{}'", c.escape_debug()),
             )),
         }
     }
@@ -308,7 +308,7 @@ impl<'s> Lexer<'s> {
                 _ => Err(Error::new(
                     ErrorKind::Syntax,
                     start,
-                    format!("expected an operator, found '{first}'"),
+                    format!("expected an operator, found '{}'", quoted(first)),
                 )),
             };
         }
@@ -336,7 +336,11 @@ impl<'s> Lexer<'s> {
             },
             Suffix::None if self.src[at..].starts_with("::") => {
                 Tok::Axis(Axis::from_name(first).ok_or_else(|| {
-                    Error::new(ErrorKind::Syntax, start, format!("unknown axis '{first}'"))
+                    Error::new(
+                        ErrorKind::Syntax,
+                        start,
+                        format!("unknown axis '{}'", quoted(first)),
+                    )
                 })?)
             }
             Suffix::None => Tok::NameTest(QName {

@@ -89,7 +89,7 @@ import type { Row } from './table';
 })
 export class ConformanceComponent {
   protected readonly runs: Row[] = [
-    ['libxml2 2.9.13, 379 hand-written + 3000 generated per document', '20,274', '20,160', '114', '0'],
+    ['libxml2 2.9.13, 379 hand-written + 3000 generated per document (CI; 400 by default)', '20,274', '20,160', '114', '0'],
     ['libxml2 2.9.13, six more seeds', '≈ 121,600', '—', '—', '0'],
     ['libxml2 2.15.4, hand-written', '2,274', '2,194', '80', '0'],
     ['CI: 2.15 (Ubuntu), 2.12 (Windows), hand-written', '2,274 each', '—', '—', '0'],

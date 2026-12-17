@@ -212,13 +212,14 @@ fn document_limits_and_dtd() {
     use roxmltree::Error as XmlError;
     let small = ParseOptions::default().with_max_size(17);
     assert!(Document::parse_with("<a>0123456789</a>", &small).is_ok());
-    assert_eq!(
-        Document::parse_with("<a>01234567890</a>", &small).unwrap_err(),
-        DocumentError::TooLarge {
+    assert!(matches!(
+        Document::parse_with("<a>01234567890</a>", &small),
+        Err(DocumentError::TooLarge {
             size: 18,
-            limit: 17
-        }
-    );
+            limit: 17,
+            ..
+        })
+    ));
 
     // Depth counts elements only: 256 nested elements pass, with or without
     // text, comments or processing instructions inside the deepest.
@@ -226,20 +227,20 @@ fn document_limits_and_dtd() {
     for inner in ["", "text", "<!--c-->", "<?p?>"] {
         assert!(Document::parse(&nest(256, inner)).is_ok(), "{inner}");
     }
-    assert_eq!(
-        Document::parse(&nest(257, "")).unwrap_err(),
-        DocumentError::TooDeep { limit: 256 }
-    );
+    assert!(matches!(
+        Document::parse(&nest(257, "")),
+        Err(DocumentError::TooDeep { limit: 256, .. })
+    ));
     let deep = ParseOptions::default().with_max_depth(300);
     assert!(Document::parse_with(&nest(300, "x"), &deep).is_ok());
 
     // The node count excludes the root node.
     let few = ParseOptions::default().with_max_nodes(4);
     assert!(Document::parse_with("<a><b/><c/><d/></a>", &few).is_ok());
-    assert_eq!(
-        Document::parse_with("<a><b/><c/><d/><e/></a>", &few).unwrap_err(),
-        DocumentError::TooManyNodes { limit: 4 }
-    );
+    assert!(matches!(
+        Document::parse_with("<a><b/><c/><d/><e/></a>", &few),
+        Err(DocumentError::TooManyNodes { limit: 4, .. })
+    ));
     assert!(Document::parse_with("<a/>", &ParseOptions::default().with_max_nodes(1)).is_ok());
 
     // DTDs are refused by default.

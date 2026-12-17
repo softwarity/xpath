@@ -19,7 +19,7 @@ import type { Row } from './table';
       <li><strong>No panics</strong>: every failure is an <code>Error</code> or a <code>DocumentError</code>. A fuzz target runs arbitrary expressions on arbitrary documents in CI.</li>
       <li><strong>Bounded recursion</strong>: see the nesting limit below.</li>
       <li><strong>Bounded work</strong>: every evaluation has a step budget.</li>
-      <li><strong>Bounded documents</strong>: size, depth and node count are limited, and DTDs are refused by default.</li>
+      <li><strong>Bounded documents</strong>: size, depth, node count, namespace declarations and attributes per element are limited, and DTDs are refused by default.</li>
     </ul>
 
     <h3>Document limits</h3>
@@ -38,7 +38,15 @@ import type { Row } from './table';
     <div class="callout">
       <strong>External entities are never fetched</strong>, whatever the options: a reference to one is
       an error. With <code>allow_dtd</code>, internal entities are expanded with roxmltree's protection
-      against exponential expansion (the "billion laughs").
+      against recursive expansion (the "billion laughs"), but a few kilobytes of declarations can still
+      expand to hundreds of megabytes: <strong>do not allow DTDs on untrusted input.</strong>
+    </div>
+
+    <div class="callout">
+      <strong>Why the namespace and attribute limits.</strong> roxmltree copies the namespace bindings in
+      scope into every element that declares one, and checks attributes for duplicates pairwise: both
+      grow with the square of their number, and a 250&nbsp;KB document could take a gigabyte.
+      <code>Document::parse</code> counts them in one linear pass before roxmltree sees the text.
     </div>
 
     <h3>The step budget</h3>
@@ -46,11 +54,11 @@ import type { Row } from './table';
     <p>
       XPath 1.0 has no loops, but nested predicates multiply, <code>{{ heavy }}</code> visits every
       element once per element, and string functions can copy a document many times over:
-      <code>{{ amplify }}</code> would build gigabytes. So a step is one node visited, one predicate
-      test, or 16 bytes of string read or produced by a function, a comparison or a conversion. The
-      default budget, ten million steps, takes at most a few hundred milliseconds, allocates at most
-      160 MB of strings, and is far beyond what a selector needs. When it runs out, evaluation stops
-      with <code>ErrorKind::LimitExceeded</code>.
+      <code>{{ amplify }}</code> would build gigabytes. So a step is one node visited, one predicate test, one operator or function call evaluated, one
+      attribute or namespace binding scanned, or 16 bytes of string read or produced. The default
+      budget, ten million steps, takes around a second at most, holds at most 160&nbsp;MB of strings
+      and some 150 bytes per distinct node, and is far beyond what a selector needs. When it runs out,
+      evaluation stops with <code>ErrorKind::LimitExceeded</code>.
     </p>
 
     <p>
@@ -78,9 +86,9 @@ import type { Row } from './table';
     <h3>Memory</h3>
 
     <p>
-      Node-sets never hold more nodes than the document has, and every node they collect is a step.
-      Strings are borrowed from the document when possible, and every byte copied or produced is
-      charged: the default budget allows at most 160&nbsp;MB of strings per evaluation. Under the
+      Node-sets never hold more nodes than the document has: duplicates are removed as they are
+      collected. Strings are borrowed from the document when possible, and every byte copied or
+      produced is charged: the default budget allows at most 160&nbsp;MB of strings per evaluation. Under the
       fuzzer, without sanitizer, the peak resident memory stays around 40&nbsp;MB.
     </p>
   `,
@@ -90,6 +98,8 @@ export class SafetyComponent {
     ['max_size', '16 MiB', 'longer input is refused before parsing'],
     ['max_depth', '256', 'deeper element nesting is refused (the root element is at depth 1)'],
     ['max_nodes', '1 000 000', 'larger trees are refused while parsing (the root node not counted)'],
+    ['max_namespaces', '1 024', 'more namespace declarations in the document are refused before parsing'],
+    ['max_attributes', '256', 'an element with more attributes is refused before parsing'],
     ['allow_dtd', 'false', 'any <!DOCTYPE is refused'],
   ];
 
@@ -104,10 +114,12 @@ let options = ParseOptions::default()
 
 match Document::parse_with(body, &options) {
     Ok(doc) => { /* evaluate */ }
-    Err(DocumentError::TooLarge { size, limit }) => { /* … */ }
-    Err(DocumentError::TooDeep { limit } | DocumentError::TooManyNodes { limit }) => { /* … */ }
-    Err(DocumentError::DtdNotAllowed) => { /* … */ }
-    Err(e) => { /* malformed XML, or an undeclared entity */ }
+    Err(DocumentError::TooLarge { .. }) => { /* refuse: too large */ }
+    Err(DocumentError::DtdNotAllowed) => { /* refuse: DTD */ }
+    Err(DocumentError::Xml(_)) => { /* refuse: malformed XML, or an undeclared entity */ }
+    // Too deep, too many nodes, namespaces or attributes; the enum is
+    // #[non_exhaustive], so a wildcard arm is needed anyway.
+    Err(_) => { /* refuse: over a limit */ }
 }`;
 
   protected readonly budget = `use xpath::{Context, ErrorKind, Limits};

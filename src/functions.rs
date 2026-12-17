@@ -154,12 +154,21 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                 self.node_set_function(func, args, arg_pos, c)
             }
             Func::LocalName | Func::NamespaceUri | Func::Name => {
-                let node = self.arg_first_node(args, arg_pos, c)?;
-                Ok(Val::Str(node.map_or(Str::Borrowed(""), |n| match func {
+                let Some(n) = self.arg_first_node(args, arg_pos, c)? else {
+                    return Ok(Val::Str(Str::Borrowed("")));
+                };
+                Ok(Val::Str(match func {
                     Func::LocalName => Str::Borrowed(n.local_name()),
                     Func::NamespaceUri => Str::Borrowed(n.namespace_uri()),
-                    _ => n.name().into(),
-                })))
+                    _ => {
+                        // name() looks the prefix up among the bindings in
+                        // scope, which can be many.
+                        if !n.namespace_uri().is_empty() {
+                            self.charge(n.tree_node().namespaces().len() as u64)?;
+                        }
+                        n.name().into()
+                    }
+                }))
             }
             Func::Boolean => self.truth(&args[0], c).map(Val::Bool),
             Func::Not => self.truth(&args[0], c).map(|b| Val::Bool(!b)),
@@ -198,7 +207,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                     Self::node_set(v, arg_pos[0], "the argument of count()")?.len(),
                 ))
             }
-            _ => {
+            Func::Id => {
                 // id(): without a DTD (and roxmltree exposes no attribute
                 // types even with one) no attribute is of type ID, so it
                 // selects nothing. The argument is still evaluated, for its
@@ -206,6 +215,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                 self.eval(&args[0], c)?;
                 Val::Nodes(Vec::new())
             }
+            _ => Val::Nodes(Vec::new()), // only the four functions above come here
         })
     }
 
@@ -260,7 +270,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                 self.produced(normalize_space(&s))
             }
             _ => {
-                // translate(), the last string function.
+                // translate() (the dispatch in call() sends no other function).
                 let s = self.arg_str(&args[0], c)?;
                 let from = self.arg_str(&args[1], c)?;
                 let to = self.arg_str(&args[2], c)?;
@@ -312,9 +322,14 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         };
         while let Some(e) = n {
             self.tick()?;
-            if let Some(tag) = e.attribute((XML_NAMESPACE, "lang")) {
-                self.charge_bytes(tag.len())?;
-                return Ok(Val::Bool(lang_matches(tag, &wanted)));
+            // Scanned here rather than with attribute(), to charge every
+            // attribute looked at.
+            for a in e.attributes() {
+                self.tick()?;
+                if a.name() == "lang" && a.namespace() == Some(XML_NAMESPACE) {
+                    self.charge_bytes(a.value().len())?;
+                    return Ok(Val::Bool(lang_matches(a.value(), &wanted)));
+                }
             }
             n = e.parent();
         }

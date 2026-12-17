@@ -9,6 +9,7 @@ use std::sync::Arc;
 use roxmltree::Node;
 
 use crate::ast::{Expr, Type};
+use crate::axes::normalize;
 use crate::document::Document;
 use crate::error::{Error, ErrorKind};
 use crate::node::{XPathNode, tree_string_value};
@@ -19,13 +20,15 @@ use crate::value::{
 /// Resource limits for one evaluation.
 ///
 /// The budget is counted in steps. A step is one node visited by an axis or
-/// while building a string-value, one predicate test, or 16 bytes of string
-/// data read or produced by a function, a comparison or a conversion. So it
-/// bounds both time and memory: a default budget of ten million steps takes
-/// at most a few hundred milliseconds and produces at most 160 MB of
-/// strings, far beyond what a selector needs, while expressions such as
-/// `//*[//*[//*]]` or a `concat()` of many copies of a large document stop
-/// with [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded).
+/// while building a string-value, one predicate test, one operator, function
+/// call or other part of the expression evaluated, one attribute or namespace
+/// binding scanned, or 16 bytes of string data read or produced. So it bounds
+/// both time and memory: the default budget of ten million steps takes
+/// around a second at most, and an evaluation holds at most about 160 MB of
+/// strings and some 150 bytes per distinct node it selects, far beyond what a
+/// selector needs, while expressions such as `//*[//*[//*]]` or a `concat()`
+/// of many copies of a large document stop with
+/// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded).
 ///
 /// ```
 /// use xpath::{Context, Document, ErrorKind, Limits, XPath};
@@ -301,6 +304,53 @@ pub(crate) struct Eval<'c, 'a, 'input> {
 
 pub(crate) type R<T> = Result<T, Error>;
 
+/// The node a location path starts from: the root of the context node's
+/// document for an absolute path, the context node otherwise.
+pub(crate) fn path_start<'a, 'input>(absolute: bool, c: Ctx<'a, 'input>) -> XPathNode<'a, 'input> {
+    if absolute {
+        XPathNode::tree(c.node.tree_node().document().root())
+    } else {
+        c.node
+    }
+}
+
+/// The union of two node-sets in document order, each already sorted and
+/// without duplicates.
+fn merge_sorted<'a, 'input>(
+    a: Vec<XPathNode<'a, 'input>>,
+    b: Vec<XPathNode<'a, 'input>>,
+) -> Vec<XPathNode<'a, 'input>> {
+    if a.is_empty() {
+        return b;
+    }
+    if b.is_empty() {
+        return a;
+    }
+    // Operands of a union often overlap: reserve for the larger one only.
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
 /// Bytes of string data that cost one step. Copying or scanning a byte is far
 /// cheaper than visiting a node, and charging strings at this rate bounds the
 /// memory an evaluation can allocate to 16 bytes per step of the budget.
@@ -435,7 +485,21 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
 
     // ---- expressions -------------------------------------------------
 
+    /// The node-set a `FilterExpr / steps` path starts from.
+    pub(crate) fn path_base(
+        &mut self,
+        base: &Expr,
+        pos: usize,
+        c: Ctx<'a, 'input>,
+    ) -> R<Vec<XPathNode<'a, 'input>>> {
+        let v = self.eval(base, c)?;
+        Self::node_set(v, pos, "the left side of '/'")
+    }
+
     pub(crate) fn eval(&mut self, e: &Expr, c: Ctx<'a, 'input>) -> R<Val<'a, 'input>> {
+        // Every part of the expression costs a step, so that long operator
+        // chains, inside a predicate evaluated for many nodes, are bounded.
+        self.tick()?;
         match e {
             Expr::Or(items) => {
                 for item in items {
@@ -467,23 +531,20 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
                 Ok(Val::Num(if *negate { -n } else { n }))
             }
             Expr::Union(items) => {
+                // Each operand is merged in as it comes, so that the result
+                // never holds duplicates.
                 let mut out = Vec::new();
                 for (item, pos) in items {
                     let v = self.eval(item, c)?;
-                    out.extend(Self::node_set(v, *pos, "the operand of '|'")?);
+                    let mut nodes = Self::node_set(v, *pos, "the operand of '|'")?;
+                    normalize(&mut nodes);
+                    out = merge_sorted(out, nodes);
                 }
-                out.sort_unstable();
-                out.dedup();
                 Ok(Val::Nodes(out))
             }
-            Expr::Path { absolute, steps } => {
-                let start = if *absolute {
-                    XPathNode::tree(c.node.tree_node().document().root())
-                } else {
-                    c.node
-                };
-                self.steps(steps, vec![start]).map(Val::Nodes)
-            }
+            Expr::Path { absolute, steps } => self
+                .steps(steps, vec![path_start(*absolute, c)])
+                .map(Val::Nodes),
             Expr::Filter {
                 primary,
                 predicates,
@@ -495,8 +556,7 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
                 Ok(Val::Nodes(nodes))
             }
             Expr::PathFrom { base, steps, pos } => {
-                let v = self.eval(base, c)?;
-                let nodes = Self::node_set(v, *pos, "the left side of '/'")?;
+                let nodes = self.path_base(base, *pos, c)?;
                 self.steps(steps, nodes).map(Val::Nodes)
             }
             Expr::Literal(s) => Ok(Val::Str(Str::Shared(Arc::clone(s)))),

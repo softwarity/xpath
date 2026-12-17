@@ -4,8 +4,11 @@ use roxmltree::{Node, ParsingOptions};
 
 /// Limits applied by [`Document::parse_with`].
 ///
-/// The defaults are safe for untrusted input: 16 MiB of text, 256 levels of
-/// element nesting, one million nodes, and no DTD.
+/// The defaults are meant for untrusted input: 16 MiB of text, 256 levels of
+/// element nesting, one million nodes, 1,024 namespace declarations, 256
+/// attributes per element, and no DTD. roxmltree's work on namespaces and
+/// attributes grows with the square of their number, so these two limits are
+/// checked by a linear pass over the text before roxmltree sees it.
 ///
 /// ```
 /// use xpath::{Document, ParseOptions};
@@ -21,19 +24,44 @@ pub struct ParseOptions {
     /// Maximum element nesting depth (the root element is at depth 1).
     pub max_depth: u32,
     /// Maximum number of nodes (elements, text, comments, processing
-    /// instructions) in the tree, the root node not counted.
+    /// instructions) in the tree, the root node not counted. Attributes and
+    /// namespace nodes have their own limits; the step budget of an
+    /// evaluation bounds the work on all of them.
     pub max_nodes: u32,
+    /// Maximum number of namespace declarations (`xmlns` and `xmlns:p`
+    /// attributes) in the whole document. roxmltree copies the bindings in
+    /// scope into every element that declares one, so memory grows with the
+    /// square of this number.
+    pub max_namespaces: usize,
+    /// Maximum number of attributes on one element, namespace declarations
+    /// included. roxmltree checks them for duplicates pairwise.
+    pub max_attributes: usize,
     /// Whether a document type declaration is accepted.
     ///
     /// When `false` (the default), any `<!DOCTYPE` is refused. When `true`,
     /// the internal subset is read and its internal entities are expanded,
-    /// with roxmltree's protections against exponential expansion (the
-    /// "billion laughs"). External entities are never fetched in either case:
-    /// a reference to one is an error.
+    /// with roxmltree's protection against recursive expansion (the "billion
+    /// laughs"). External entities are never fetched in either case: a
+    /// reference to one is an error.
+    ///
+    /// Do not allow DTDs on untrusted input: within roxmltree's limits, a few
+    /// kilobytes of entity declarations still expand to hundreds of
+    /// megabytes, which no other limit bounds.
     pub allow_dtd: bool,
 }
 
 impl ParseOptions {
+    /// Default [`max_size`](Self::max_size): 16 MiB.
+    pub const DEFAULT_MAX_SIZE: usize = 16 * 1024 * 1024;
+    /// Default [`max_depth`](Self::max_depth).
+    pub const DEFAULT_MAX_DEPTH: u32 = 256;
+    /// Default [`max_nodes`](Self::max_nodes).
+    pub const DEFAULT_MAX_NODES: u32 = 1_000_000;
+    /// Default [`max_namespaces`](Self::max_namespaces).
+    pub const DEFAULT_MAX_NAMESPACES: usize = 1024;
+    /// Default [`max_attributes`](Self::max_attributes).
+    pub const DEFAULT_MAX_ATTRIBUTES: usize = 256;
+
     /// Sets [`max_size`](Self::max_size).
     ///
     /// ```
@@ -70,6 +98,30 @@ impl ParseOptions {
         self
     }
 
+    /// Sets [`max_namespaces`](Self::max_namespaces).
+    ///
+    /// ```
+    /// # use xpath::ParseOptions;
+    /// assert_eq!(ParseOptions::default().with_max_namespaces(16).max_namespaces, 16);
+    /// ```
+    #[must_use]
+    pub fn with_max_namespaces(mut self, max_namespaces: usize) -> Self {
+        self.max_namespaces = max_namespaces;
+        self
+    }
+
+    /// Sets [`max_attributes`](Self::max_attributes).
+    ///
+    /// ```
+    /// # use xpath::ParseOptions;
+    /// assert_eq!(ParseOptions::default().with_max_attributes(32).max_attributes, 32);
+    /// ```
+    #[must_use]
+    pub fn with_max_attributes(mut self, max_attributes: usize) -> Self {
+        self.max_attributes = max_attributes;
+        self
+    }
+
     /// Sets [`allow_dtd`](Self::allow_dtd).
     ///
     /// ```
@@ -86,9 +138,11 @@ impl ParseOptions {
 impl Default for ParseOptions {
     fn default() -> Self {
         ParseOptions {
-            max_size: 16 * 1024 * 1024,
-            max_depth: 256,
-            max_nodes: 1_000_000,
+            max_size: Self::DEFAULT_MAX_SIZE,
+            max_depth: Self::DEFAULT_MAX_DEPTH,
+            max_nodes: Self::DEFAULT_MAX_NODES,
+            max_namespaces: Self::DEFAULT_MAX_NAMESPACES,
+            max_attributes: Self::DEFAULT_MAX_ATTRIBUTES,
             allow_dtd: false,
         }
     }
@@ -109,6 +163,7 @@ impl Default for ParseOptions {
 #[non_exhaustive]
 pub enum DocumentError {
     /// The input is longer than [`ParseOptions::max_size`].
+    #[non_exhaustive]
     TooLarge {
         /// Length of the input, in bytes.
         size: usize,
@@ -116,14 +171,31 @@ pub enum DocumentError {
         limit: usize,
     },
     /// Elements nest deeper than [`ParseOptions::max_depth`].
+    #[non_exhaustive]
     TooDeep {
         /// The limit that was exceeded.
         limit: u32,
     },
     /// The tree has more nodes than [`ParseOptions::max_nodes`].
+    #[non_exhaustive]
     TooManyNodes {
         /// The limit that was exceeded.
         limit: u32,
+    },
+    /// The document declares more namespaces than
+    /// [`ParseOptions::max_namespaces`].
+    #[non_exhaustive]
+    TooManyNamespaces {
+        /// The limit that was exceeded.
+        limit: usize,
+    },
+    /// An element has more attributes than [`ParseOptions::max_attributes`].
+    #[non_exhaustive]
+    TooManyAttributes {
+        /// The limit that was exceeded.
+        limit: usize,
+        /// Byte offset of the element's start tag.
+        position: usize,
     },
     /// The input has a document type declaration and
     /// [`ParseOptions::allow_dtd`] is false.
@@ -148,6 +220,16 @@ impl fmt::Display for DocumentError {
             DocumentError::TooManyNodes { limit } => {
                 write!(f, "document has more than the limit of {limit} nodes")
             }
+            DocumentError::TooManyNamespaces { limit } => {
+                write!(
+                    f,
+                    "document declares more than the limit of {limit} namespaces"
+                )
+            }
+            DocumentError::TooManyAttributes { limit, position } => write!(
+                f,
+                "element at byte {position} has more than the limit of {limit} attributes"
+            ),
             DocumentError::DtdNotAllowed => {
                 f.write_str("document type declarations are not allowed")
             }
@@ -163,6 +245,112 @@ impl std::error::Error for DocumentError {
             _ => None,
         }
     }
+}
+
+/// Where the scan of the raw text is.
+enum Scan {
+    /// Character data.
+    Text,
+    /// Inside a start or end tag, with the open quote of an attribute value.
+    Tag {
+        start: usize,
+        quote: Option<u8>,
+        attributes: usize,
+    },
+}
+
+/// Counts namespace declarations and the attributes of each element in one
+/// linear pass over the text, before roxmltree's quadratic work on them.
+/// The counts are upper bounds: a document that roxmltree would refuse may
+/// count differently, never one it accepts.
+fn check_attributes(text: &str, options: &ParseOptions) -> Result<(), DocumentError> {
+    let bytes = text.as_bytes();
+    let mut namespaces = 0usize;
+    let mut state = Scan::Text;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match &mut state {
+            Scan::Text => {
+                if b == b'<' {
+                    let rest = &text[i..];
+                    // Markup whose content is not attributes is skipped whole.
+                    let skip_to = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+                        .iter()
+                        .find(|(open, _)| rest.starts_with(open))
+                        .map(|(open, close)| {
+                            rest[open.len()..]
+                                .find(close)
+                                .map_or(bytes.len(), |e| i + open.len() + e + close.len())
+                        });
+                    if let Some(next) = skip_to {
+                        i = next;
+                        continue;
+                    }
+                    if rest.starts_with("<!") {
+                        i = skip_declaration(bytes, i);
+                        continue;
+                    }
+                    state = Scan::Tag {
+                        start: i,
+                        quote: None,
+                        attributes: 0,
+                    };
+                }
+            }
+            Scan::Tag {
+                start,
+                quote,
+                attributes,
+            } => match (*quote, b) {
+                (Some(q), _) if b == q => *quote = None,
+                (None, b'"' | b'\'') => *quote = Some(b),
+                (None, b'>') => state = Scan::Text,
+                (None, b'=') => {
+                    *attributes += 1;
+                    if *attributes > options.max_attributes {
+                        return Err(DocumentError::TooManyAttributes {
+                            limit: options.max_attributes,
+                            position: *start,
+                        });
+                    }
+                }
+                (None, b'x') if bytes[i..].starts_with(b"xmlns") => {
+                    namespaces += 1;
+                    if namespaces > options.max_namespaces {
+                        return Err(DocumentError::TooManyNamespaces {
+                            limit: options.max_namespaces,
+                        });
+                    }
+                }
+                // Inside a value, or any other character of the tag.
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// The end of a `<!DOCTYPE …>` declaration starting at `start`: its internal
+/// subset (between `[` and `]`) and quoted strings may contain `>`.
+fn skip_declaration(bytes: &[u8], start: usize) -> usize {
+    let mut quote = None;
+    let mut subset = false;
+    let mut i = start + 2;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match (quote, b) {
+            (Some(q), _) if b == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'[') => subset = true,
+            (None, b']') => subset = false,
+            (None, b'>') if !subset => return i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
 }
 
 /// The error for a roxmltree failure under `options`.
@@ -232,6 +420,7 @@ impl<'input> Document<'input> {
                 limit: options.max_size,
             });
         }
+        check_attributes(text, options)?;
         let doc = roxmltree::Document::parse_with_options(
             text,
             ParsingOptions {
@@ -248,10 +437,19 @@ impl<'input> Document<'input> {
         // the root element is at depth 1.
         let mut depth: Vec<u32> = Vec::new();
         for n in doc.descendants() {
-            let parent = n
-                .parent()
-                .map_or(0, |p| depth.get(p.id().get_usize()).copied().unwrap_or(0));
-            let d = if n.is_element() { parent + 1 } else { parent };
+            // A parent not seen yet would break that invariant: count it as
+            // too deep rather than not deep enough.
+            let parent = n.parent().map_or(0, |p| {
+                depth
+                    .get(p.id().get_usize())
+                    .copied()
+                    .unwrap_or(options.max_depth)
+            });
+            let d = if n.is_element() {
+                parent.saturating_add(1)
+            } else {
+                parent
+            };
             if n.is_element() && d > options.max_depth {
                 return Err(DocumentError::TooDeep {
                     limit: options.max_depth,

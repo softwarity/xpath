@@ -11,6 +11,19 @@
   of many copies of a document, or repeated string-values of large
   elements, end with `LimitExceeded` instead of exhausting memory.
 - Node-set `=` hashes the string-values it borrows instead of copying them.
+- Every part of the expression evaluated costs a step: a long operator chain
+  in a predicate can no longer run for minutes within the budget.
+- `lang()` and `name()` charge the attributes and namespace bindings they
+  scan, and the `following` axis the ancestors it climbs.
+- Unions and multi-node steps remove duplicates as they collect nodes, so an
+  evaluation holds about 150 bytes per distinct node at most.
+- `ParseOptions::max_namespaces` (1,024) and `max_attributes` (256 per
+  element), checked in one linear pass before roxmltree, whose work on
+  namespaces and attributes is quadratic: a 250 KB document could take a
+  gigabyte of memory. New `DocumentError::TooManyNamespaces` and
+  `TooManyAttributes`.
+- Error messages escape the expression text they quote and cut it to 64
+  characters.
 
 ### Changed
 
@@ -27,16 +40,19 @@
   allowed element was refused), and `max_nodes` no longer counts the root.
 - `DocumentError` has `TooManyNodes` and `DtdNotAllowed` variants, and
   implements `Clone` and `PartialEq`; `Error` implements `Hash`.
-- `Namespaces` ignores bindings of the empty prefix and of `xmlns`, and of
-  `xml` to another URI than the XML namespace.
-- Errors name the token found (a function call, `'::'`…), and the leftmost
-  error is the one reported.
+- `Namespaces` ignores the bindings no expression could use: a prefix that
+  is not an NCName, `xmlns`, an empty URI, and `xml` to another URI than the
+  XML namespace.
+- The variants of `DocumentError` with fields are `#[non_exhaustive]`.
+- Errors name the token found (a function call, `'::'`…), and an error is
+  reported before any error to its right.
 
 ### Added
 
 - `ParseOptions::with_max_size`, `with_max_depth`, `with_max_nodes`,
-  `with_allow_dtd`; `Variables::with`; `AsRef<roxmltree::Document>` for
-  `Document`.
+  `with_max_namespaces`, `with_max_attributes`, `with_allow_dtd`, and the
+  `ParseOptions::DEFAULT_*` constants; `Variables::with`;
+  `AsRef<roxmltree::Document>` for `Document`.
 
 ### Fixed
 

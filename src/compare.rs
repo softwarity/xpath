@@ -17,7 +17,8 @@ fn flip(op: BinOp) -> BinOp {
     }
 }
 
-/// `a op b` for a comparison operator; arithmetic operators never get here.
+/// `a op b` for a comparison operator. Only comparisons are passed here;
+/// the arithmetic arm exists to keep the match exhaustive without a panic.
 fn compare_numbers(op: BinOp, a: f64, b: f64) -> bool {
     match op {
         BinOp::Eq => a == b,

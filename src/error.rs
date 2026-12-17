@@ -52,6 +52,21 @@ pub struct Error {
     message: String,
 }
 
+/// Text from the expression, as quoted in an error message: escaped (no
+/// control or invisible characters reach a log) and cut to 64 characters.
+pub(crate) fn quoted(text: &str) -> String {
+    const MAX: usize = 64;
+    let mut out: String = text
+        .chars()
+        .take(MAX)
+        .flat_map(char::escape_debug)
+        .collect();
+    if text.chars().nth(MAX).is_some() {
+        out.push('…');
+    }
+    out
+}
+
 impl Error {
     pub(crate) fn new(kind: ErrorKind, position: usize, message: impl Into<String>) -> Self {
         Error {
