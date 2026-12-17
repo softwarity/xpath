@@ -32,6 +32,12 @@ jobs:
         env:
           # The differential tests must not be skipped where xmllint exists.
           XPATH_REQUIRE_XMLLINT: ${{ runner.os != 'Windows' && '1' || '' }}
+          # Generated expressions only against macOS's libxml2 2.9, whose
+          # deviations are fully classified; newer releases (2.12 on the
+          # Windows image, 2.15 on Ubuntu) sort some node-sets out of document
+          # order, which leaks into scalar results. They run the hand-written
+          # expressions.
+          XPATH_DIFF_GENERATED: ${{ runner.os == 'macOS' && '400' || '0' }}
 
   msrv:
     name: msrv (1.88)
@@ -45,12 +51,13 @@ jobs:
 
   differential:
     name: differential tests against libxml2
-    runs-on: ubuntu-latest
+    # macOS ships libxml2 2.9, the reference for the generated expressions.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y libxml2-utils
+      - run: xmllint --version
       - name: Hand-written and 3000 generated expressions per document
         run: cargo test --release --test differential -- --nocapture
         env:
@@ -92,7 +99,9 @@ jobs:
           grep -v '^#' tests/corpus/expressions.txt | sed 's/  #!.*//' | grep -v '^$' |
             split -l 1 - fuzz/corpus/parse_eval/seed-
       - name: Fuzz for 2 minutes
-        run: cargo fuzz run parse_eval -- -max_total_time=120 -timeout=5 -print_final_stats=1
+        run: >
+          cargo fuzz run --target x86_64-unknown-linux-gnu parse_eval --
+          -max_total_time=120 -timeout=5 -print_final_stats=1
       - name: Keep the crashing input
         if: failure()
         uses: actions/upload-artifact@v7

@@ -84,7 +84,8 @@ const KNOWN_DEVIATIONS: &[(&str, &str)] = &[
         "libxml2-inconsistent",
         "libxml2 contradicts itself: its shell listing or a positional probe disagrees \
          with its own count() or with xmllint --xpath on the same expression, and that \
-         other answer agrees with ours (for example the listing of .//. drops the root)",
+         other answer agrees with ours (the listing of .//. drops the root), or the order \
+         of a node-set contradicts its own preceding and ancestor axes",
     ),
 ];
 
@@ -351,7 +352,8 @@ fn xpath_spawn(xmllint: &Path, doc: &Path, expr: &str) -> Option<String> {
         .arg(doc)
         .output()
         .ok()?;
-    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    // On Windows, xmllint writes CRLF line ends.
+    let mut s = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     // `--xpath` ends its output with a newline.
     if s.ends_with('\n') {
         s.pop();
@@ -576,6 +578,16 @@ fn compare_nodes(
                         ),
                     );
                 }
+                let strict = mine.iter().all(|n| n.tree);
+                if !libxml2_order_is_monotonic(mine.len(), strict, expr, doc, xmllint) {
+                    return Verdict::Deviation(
+                        "libxml2-inconsistent",
+                        format!(
+                            "node {position}: libxml2's order of the node-set contradicts its own \
+                             preceding and ancestor axes"
+                        ),
+                    );
+                }
                 let what = if *tree {
                     "node"
                 } else {
@@ -589,6 +601,37 @@ fn compare_nodes(
         }
     }
     Verdict::Agree
+}
+
+/// Whether libxml2's own measure of document position, the number of
+/// preceding and ancestor nodes, increases along its `(E)[i]`: strictly for
+/// tree nodes, not strictly when attributes share their element's measure.
+fn libxml2_order_is_monotonic(
+    n: usize,
+    strict: bool,
+    expr: &str,
+    doc: &Path,
+    xmllint: &Path,
+) -> bool {
+    if n < 2 {
+        return true;
+    }
+    let probes: Vec<String> = (1..=n)
+        .map(|i| {
+            format!(
+                "count(({expr})[{i}]/preceding::node()) + count(({expr})[{i}]/ancestor::node())"
+            )
+        })
+        .collect();
+    let joined = format!("concat({})", probes.join(", ' ', "));
+    let Some(out) = xpath_spawn(xmllint, doc, &joined) else {
+        return true;
+    };
+    let values: Vec<f64> = out.split(' ').filter_map(|v| v.parse().ok()).collect();
+    values.len() != n
+        || values
+            .windows(2)
+            .all(|w| if strict { w[0] < w[1] } else { w[0] <= w[1] })
 }
 
 fn compare_string(s: &str, theirs: Option<String>) -> Verdict {

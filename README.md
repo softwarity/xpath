@@ -66,8 +66,11 @@ this crate follows the Recommendation:
 | the `following` axis of an attribute skips the owner element's children | attributes precede the owner's children, so these follow them (§5) |
 | `xmlns=""` creates a namespace node | only bindings create namespace nodes (§5.4) |
 | namespace nodes mixed with other nodes are not always sorted in document order | an element's namespace nodes follow it (§5) |
+| from 2.12, some node-sets are sorted out of document order (for example `//x//following-sibling::node()`), which changes `name()`, `string()` and positions | document order (§5) |
 
-The full comparison, with the classification of every difference, runs with
+The comparison runs against libxml2 2.9.13 with generated expressions, and
+against 2.12 and 2.15 with the hand-written ones. The full report, with the
+classification of every difference, comes from
 `cargo test --test differential -- --nocapture` (it needs `xmllint`).
 
 ## Minimum supported Rust version

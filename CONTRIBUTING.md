@@ -20,7 +20,11 @@ XPATH_DIFF_GENERATED=3000 XPATH_DIFF_SEED=7 \
 ```
 
 A difference with libxml2 fails the test unless it is one of the documented
-libxml2 deviations (`KNOWN_DEVIATIONS` in `tests/differential.rs`). Add
+libxml2 deviations (`KNOWN_DEVIATIONS` in `tests/differential.rs`). These are
+fully classified for libxml2 2.9 (macOS's `/usr/bin/xmllint`); from 2.12,
+libxml2 sorts some node-sets out of document order, so run generated
+expressions against 2.9, and only the hand-written ones (`XPATH_DIFF_GENERATED=0`)
+against newer releases. `XMLLINT` selects the binary. Add
 expressions to `tests/corpus/expressions.txt` and documents to `tests/corpus`.
 
 Fuzzing needs a nightly toolchain and `cargo install cargo-fuzz`:
