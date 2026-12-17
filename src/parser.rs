@@ -15,6 +15,14 @@ use crate::namespaces::Namespaces;
 /// about 300 KiB of stack in a release build and 1.2 MiB in a debug build,
 /// within the 2 MiB of a tokio worker thread. Operator chains and location
 /// paths do not nest, so their length is not limited.
+///
+/// ```
+/// use xpath::{ErrorKind, XPath, MAX_NESTING};
+///
+/// let nested = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
+/// assert!(XPath::compile(&nested(MAX_NESTING - 1)).is_ok());
+/// assert_eq!(XPath::compile(&nested(MAX_NESTING)).unwrap_err().kind(), ErrorKind::TooDeep);
+/// ```
 pub const MAX_NESTING: usize = 64;
 
 struct Parser<'s, 'n> {

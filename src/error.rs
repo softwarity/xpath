@@ -1,6 +1,17 @@
 use core::fmt;
 
 /// The category of an [`Error`].
+///
+/// ```
+/// use xpath::{ErrorKind, XPath};
+///
+/// let kind = |e: &str| XPath::compile(e).unwrap_err().kind();
+/// assert_eq!(kind("1 +"), ErrorKind::Syntax);
+/// assert_eq!(kind("upper-case('a')"), ErrorKind::UnknownFunction);
+/// assert_eq!(kind("concat('a')"), ErrorKind::ArgumentCount);
+/// assert_eq!(kind("/p:a"), ErrorKind::UnknownPrefix);
+/// assert_eq!(kind("count('a')"), ErrorKind::Type);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {

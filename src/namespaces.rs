@@ -1,6 +1,14 @@
 use std::collections::HashMap;
 
 /// The namespace URI permanently bound to the `xml` prefix.
+///
+/// ```
+/// use xpath::{Document, XPath, XML_NAMESPACE};
+///
+/// let doc = Document::parse(r#"<a xml:lang="en"/>"#)?;
+/// assert_eq!(XPath::compile("namespace-uri(/a/@xml:lang)")?.string(&doc)?, XML_NAMESPACE);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// Prefix-to-URI bindings used to resolve prefixed names in an expression.

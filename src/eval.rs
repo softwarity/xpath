@@ -39,6 +39,11 @@ pub struct Limits {
 
 impl Limits {
     /// The default step budget.
+    ///
+    /// ```
+    /// # use xpath::Limits;
+    /// assert_eq!(Limits::DEFAULT_MAX_STEPS, 10_000_000);
+    /// ```
     pub const DEFAULT_MAX_STEPS: u64 = 10_000_000;
 
     /// No limit at all.

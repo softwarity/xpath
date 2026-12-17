@@ -46,6 +46,15 @@ impl Default for ParseOptions {
 }
 
 /// Why a document could not be parsed.
+///
+/// ```
+/// use xpath::{Document, DocumentError};
+///
+/// match Document::parse("<!DOCTYPE a><a/>") {
+///     Err(DocumentError::Xml(e)) => println!("refused: {e}"),
+///     other => panic!("{other:?}"),
+/// }
+/// ```
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum DocumentError {

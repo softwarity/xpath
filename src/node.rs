@@ -8,6 +8,19 @@ use roxmltree::{Attribute, Node};
 use crate::namespaces::XML_NAMESPACE;
 
 /// The seven node types of the XPath 1.0 data model.
+///
+/// ```
+/// use xpath::{Document, NodeType, XPath};
+///
+/// let doc = Document::parse("<a b='1'><!--c-->t</a>")?;
+/// let types: Vec<NodeType> = XPath::compile("/a | /a/@b | /a/node()")?
+///     .nodes(&doc)?
+///     .iter()
+///     .map(|n| n.node_type())
+///     .collect();
+/// assert_eq!(types, [NodeType::Element, NodeType::Attribute, NodeType::Comment, NodeType::Text]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeType {
     /// The root node (the document itself).
