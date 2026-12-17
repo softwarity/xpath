@@ -517,15 +517,16 @@ fn require_node_set(e: &Expr, pos: usize, what: &str) -> Result<(), Error> {
     }
 }
 
-/// Rewrites `descendant-or-self::node()/child::T` into `descendant::T` when
-/// the child step has no predicate: both select the same nodes, the second
-/// without visiting every node twice. (`//a[1]` is not rewritten: there the
-/// predicate counts children, not descendants.)
+/// Rewrites `descendant-or-self::node()/child::T[p]` into `descendant::T[p]`:
+/// both select the same nodes, the second without visiting every node twice.
+/// This holds only when no predicate depends on the proximity position or
+/// size, which differ between the two (`//a[1]` counts children, not
+/// descendants), so such steps are left alone.
 fn optimize_steps(steps: Vec<Step>) -> Vec<Step> {
     let mut out: Vec<Step> = Vec::with_capacity(steps.len());
     for step in steps {
         if step.axis == Axis::Child
-            && step.predicates.is_empty()
+            && step.predicates.iter().all(position_independent)
             && let Some(prev) = out.last_mut()
             && prev.axis == Axis::DescendantOrSelf
             && prev.test == NodeTest::Node
@@ -533,9 +534,39 @@ fn optimize_steps(steps: Vec<Step>) -> Vec<Step> {
         {
             prev.axis = Axis::Descendant;
             prev.test = step.test;
+            prev.predicates = step.predicates;
             continue;
         }
         out.push(step);
     }
     out
+}
+
+/// Whether a predicate's truth is independent of the context position and
+/// size: it cannot be a number (a number tests the position), and it calls
+/// neither `position()` nor `last()` outside nested predicates, which have
+/// their own context.
+fn position_independent(predicate: &Expr) -> bool {
+    matches!(
+        predicate.static_type(),
+        Type::Boolean | Type::String | Type::NodeSet
+    ) && !uses_position(predicate)
+}
+
+fn uses_position(e: &Expr) -> bool {
+    match e {
+        Expr::Or(items) | Expr::And(items) => items.iter().any(uses_position),
+        Expr::Binary { first, rest } => {
+            uses_position(first) || rest.iter().any(|(_, e)| uses_position(e))
+        }
+        Expr::Neg { expr, .. } => uses_position(expr),
+        Expr::Union(items) => items.iter().any(|(e, _)| uses_position(e)),
+        // Predicates of steps and filters are evaluated in their own context.
+        Expr::Filter { primary, .. } => uses_position(primary),
+        Expr::PathFrom { base, .. } => uses_position(base),
+        Expr::Path { .. } | Expr::Literal(_) | Expr::Number(_) | Expr::Variable { .. } => false,
+        Expr::Call { func, args, .. } => {
+            matches!(func, Func::Position | Func::Last) || args.iter().any(uses_position)
+        }
+    }
 }

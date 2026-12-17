@@ -380,3 +380,30 @@ fn long_flat_expressions_are_fine() {
     let path = vec!["."; 5_000].join("/");
     assert_eq!(sel(&d, &path), ["/"]);
 }
+
+#[test]
+fn descendant_rewrite_keeps_positional_predicates() {
+    // `//x[p]` is evaluated as `descendant::x[p]` only when `p` does not
+    // depend on the position; these must keep their per-parent meaning.
+    let d = doc("<r><a><b>1</b><b>2</b></a><a><b>3</b></a></r>");
+    assert_eq!(sel(&d, "//b[1]"), ["b", "b"]);
+    assert_eq!(n(&d, "count(//b[last()])"), 2.0);
+    assert_eq!(n(&d, "count(//b[position() = 1])"), 2.0);
+    assert_eq!(n(&d, "count(//b[. > 1 and position() = 1])"), 1.0);
+    // Positions 1 and 2 under the first a; descendant::b[number(.)] would give 3.
+    assert_eq!(
+        n(&d, "count(//b[number(.)])"),
+        2.0,
+        "a number predicate is positional"
+    );
+    assert_eq!(n(&d, "count(//b[. > 1])"), 2.0);
+    assert_eq!(
+        n(&d, "count(//b[../b[2]])"),
+        2.0,
+        "nested predicates have their own context"
+    );
+    assert_eq!(n(&d, "count(//b[string(.)])"), 3.0);
+    assert_eq!(n(&d, "count(/descendant::b[1])"), 1.0);
+    // last() is the number of b siblings; descendant::b[...] would give 0.
+    assert_eq!(n(&d, "count(//b[count(../b) = last()])"), 3.0);
+}
