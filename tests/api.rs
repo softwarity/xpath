@@ -367,7 +367,11 @@ fn maximal_nesting_fits_in_a_small_stack() {
             "))".repeat(depth / 2)
         ),
         // Two levels per step: a predicate, then a function argument.
-        format!("//*{}{}", "[not(*".repeat(depth / 2), ")]".repeat(depth / 2)),
+        format!(
+            "//*{}{}",
+            "[not(*".repeat(depth / 2),
+            ")]".repeat(depth / 2)
+        ),
     ];
     let handle = std::thread::Builder::new()
         .stack_size(1024 * 1024)
