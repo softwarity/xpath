@@ -6,11 +6,12 @@ rust-version = "1.88"
 description = "A complete, spec-conformant XPath 1.0 evaluator over roxmltree"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/softwarity/xpath"
+homepage = "https://softwarity.github.io/xpath/"
 documentation = "https://docs.rs/xpath"
 readme = "README.md"
 keywords = ["xpath", "xml", "query", "selector"]
 categories = ["parser-implementations", "data-structures"]
-exclude = ["/.github", "/fuzz", "/tests", "clippy.toml"]
+exclude = ["/.github", "/docs", "/fuzz", "/tests", "clippy.toml"]
 
 [dependencies]
 roxmltree = "0.21.3"
