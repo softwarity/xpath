@@ -84,11 +84,9 @@ fn node_set_equality_is_bounded() {
         "</a>".repeat(250)
     );
     let d = doc(&text);
+    // 250 string-values of 1 MB each: 250 MB of strings, over the budget.
     let r = timed(&d, "//* = //nothing | //*", Duration::from_secs(5));
-    assert!(matches!(
-        r,
-        Ok(Value::Boolean(true)) | Err(ErrorKind::LimitExceeded)
-    ));
+    assert_eq!(r, Err(ErrorKind::LimitExceeded));
 }
 
 #[test]
@@ -388,18 +386,13 @@ fn attribute_and_namespace_scans_are_charged() {
     let text = format!("<r{attrs}>{}</r>", "<e/>".repeat(100_000));
     let opts = xpath::ParseOptions::default().with_max_attributes(20_000);
     let d = Document::parse_with(&text, &opts).unwrap();
-    let r = compile("boolean(//*[lang('en')])").evaluate(&d);
-    assert!(matches!(
-        r.map_err(|e| e.kind()),
-        Err(ErrorKind::LimitExceeded) | Ok(_)
-    ));
-    let start = Instant::now();
-    let _ = compile("count(//*[lang('en')])").evaluate(&d);
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        start.elapsed()
-    );
+    // 100,000 elements, each with the root's 10,000 attributes to scan.
+    for expr in ["boolean(//*[lang('en')])", "count(//*[lang('en')])"] {
+        assert_eq!(
+            timed(&d, expr, Duration::from_secs(5)),
+            Err(ErrorKind::LimitExceeded)
+        );
+    }
 
     // name() looks the prefix up among the bindings in scope.
     let decls: String = (0..1_000).map(|i| format!(" xmlns:p{i}='u{i}'")).collect();
@@ -408,13 +401,12 @@ fn attribute_and_namespace_scans_are_charged() {
         .with_max_attributes(2_000)
         .with_max_namespaces(2_000);
     let d = Document::parse_with(&text, &opts).unwrap();
+    // 20,000 elements x 200 calls x 1,001 bindings to scan.
     let names = vec!["name()"; 200].join(", ");
-    let start = Instant::now();
-    let _ = compile(&format!("boolean(//*[concat({names}, '') = 'x'])")).evaluate(&d);
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        start.elapsed()
+    let expr = format!("boolean(//*[concat({names}, '') = 'x'])");
+    assert_eq!(
+        timed(&d, &expr, Duration::from_secs(5)),
+        Err(ErrorKind::LimitExceeded)
     );
 }
 
@@ -423,10 +415,60 @@ fn unions_hold_only_distinct_nodes() {
     let text = format!("<r>{}</r>", "<a/>".repeat(200_000));
     let d = doc(&text);
     let union = ["//node()"; 10].join(" | ");
+    // Ten times the same 200,001 nodes: the union holds them once.
     let r = timed(&d, &format!("count({union})"), Duration::from_secs(5));
-    assert!(matches!(
-        r,
-        Ok(Value::Number(_)) | Err(ErrorKind::LimitExceeded)
-    ));
+    assert_eq!(r, Ok(Value::Number(200_001.0)));
     assert_eq!(n_of(&d, "count(//a | //a | //r)"), 200_001.0);
+}
+
+#[test]
+fn large_expressions_compile_in_linear_time() {
+    let n = 64 * 1024;
+    let shapes = [
+        vec!["1"; n / 2].join("+"),
+        vec!["*"; n / 2].join("|"),
+        vec!["a"; n / 2].join("/"),
+        vec!["a"; n / 3].join("//"),
+        format!("a{}", "[1]".repeat(n / 3)),
+        format!("concat({})", vec!["'x'"; n / 4].join(",")),
+        format!("{}1", "-".repeat(n)),
+        "a".repeat(n),
+        format!("'{}'", "x".repeat(n)),
+    ];
+    let text = format!("<r>{}</r>", "<a>x</a>".repeat(1_000));
+    let d = doc(&text);
+    for e in &shapes {
+        let start = Instant::now();
+        let x = XPath::compile(e).unwrap_or_else(|err| panic!("{err}"));
+        let _ = x.evaluate(&d);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{} bytes: {:?}",
+            e.len(),
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn step_costs_are_exact() {
+    // One step per part of the expression evaluated: computed by hand, so
+    // that a budget of N allowing N - 1 or N + 1 steps is caught.
+    let d = doc("<r/>");
+    let cost = |expr: &str| {
+        let x = compile(expr);
+        (0..100u64)
+            .find(|&n| {
+                x.evaluate(Context::new(&d).with_limits(Limits::default().with_max_steps(n)))
+                    .is_ok()
+            })
+            .unwrap_or_else(|| panic!("{expr}"))
+    };
+    assert_eq!(cost("1"), 1);
+    assert_eq!(cost("(((1)))"), 1);
+    assert_eq!(cost("true()"), 1);
+    assert_eq!(cost("1 + 1"), 3);
+    assert_eq!(cost("1 + 2 * 3"), 5);
+    assert_eq!(cost("-1"), 2);
+    assert_eq!(cost("not(true())"), 2);
 }

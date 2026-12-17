@@ -4,6 +4,9 @@ updates:
     directories: ["/", "/fuzz"]
     schedule:
       interval: weekly
+    # A new version waits a few days before it is proposed.
+    cooldown:
+      default-days: 5
     groups:
       cargo:
         patterns: ["*"]
@@ -11,6 +14,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A new version waits a few days before it is proposed.
+    cooldown:
+      default-days: 5
     groups:
       actions:
         patterns: ["*"]
@@ -18,6 +24,9 @@ updates:
     directory: /docs
     schedule:
       interval: weekly
+    # A new version waits a few days before it is proposed.
+    cooldown:
+      default-days: 5
     ignore:
       # Angular's compiler pins TypeScript (Angular 22: >=6.0 <6.1); a newer
       # TypeScript comes with the Angular release that supports it.

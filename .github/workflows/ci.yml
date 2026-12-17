@@ -28,19 +28,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          # The history is only needed to diff a pull request.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
       - id: filter
         name: Classify the changed files
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
-            files=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
-          else
-            files=everything
+          # Pushes, the weekly run and manual runs test the crate; the site
+          # is built on pull requests that change it (deploy-doc.yml builds
+          # it on main). A pull request is classified by its files.
+          rust=true; docs=false
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only "origin/$BASE_REF...HEAD")
+            rust=false
+            echo "$files" | grep -qv '^docs/' && rust=true
+            echo "$files" | grep -q '^docs/' && docs=true
           fi
-          rust=false; docs=false
-          if [ "$files" = everything ]; then rust=true; docs=true; fi
-          echo "$files" | grep -qv '^docs/' && rust=true
-          echo "$files" | grep -q '^docs/' && docs=true
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "docs=$docs" >> "$GITHUB_OUTPUT"
 
@@ -66,9 +71,10 @@ jobs:
       - name: Test
         run: cargo test --all-targets && cargo test --doc
         env:
-          # Every image has xmllint (Windows ships it with Git): the
-          # differential tests must run, not skip. Generated expressions run
-          # against libxml2 2.9 only (the test decides from the version).
+          # Every image has xmllint (libxml2 2.15 from apt on Ubuntu, 2.12
+          # with Strawberry Perl on Windows, 2.9 on macOS): the differential
+          # tests must run, not skip. Generated expressions run against
+          # libxml2 2.9 only (the test decides from the version).
           XPATH_REQUIRE_XMLLINT: '1'
 
   msrv:
@@ -188,7 +194,7 @@ jobs:
           node-version: '26'
           cache: npm
           cache-dependency-path: docs/package-lock.json
-      - run: npm ci
+      - run: npm ci --ignore-scripts
         working-directory: docs
       - run: npm run build -- --base-href /xpath/
         working-directory: docs

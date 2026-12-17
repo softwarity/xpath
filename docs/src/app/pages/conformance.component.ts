@@ -45,9 +45,11 @@ import type { Row } from './table';
       A known deviation only passes with its signature: a number-parsing difference must be NaN
       against a number, a <code>following</code> difference must find more nodes, or later ones, and
       so on. The harness itself is tested by injecting bugs into the crate: an empty
-      <code>following</code> axis from namespace nodes, and a <code>number()</code> that refuses
-      decimals, both fail it. Putting namespace nodes after attributes does not, since that is
-      libxml2's own order; the unit tests catch it.
+      <code>following</code> axis from namespace nodes, a <code>number()</code> that refuses decimals,
+      a <code>floor()</code> that loses zero, numbers written <code>100.0</code>, and
+      <code>[k]</code> counted from the end all fail it. Putting namespace nodes after attributes does
+      not, since that is libxml2's own order; the unit tests catch it, as they catch a step budget
+      off by one.
     </p>
 
     <h3>Where libxml2 departs from the Recommendation</h3>
@@ -89,10 +91,10 @@ import type { Row } from './table';
 })
 export class ConformanceComponent {
   protected readonly runs: Row[] = [
-    ['libxml2 2.9.13, 379 hand-written + 3000 generated per document (CI; 400 by default)', '20,274', '20,160', '114', '0'],
-    ['libxml2 2.9.13, six more seeds', '≈ 121,600', '—', '—', '0'],
-    ['libxml2 2.15.4, hand-written', '2,274', '2,194', '80', '0'],
-    ['CI: 2.15 (Ubuntu), 2.12 (Windows), hand-written', '2,274 each', '—', '—', '0'],
+    ['libxml2 2.9.13, 388 hand-written + 3000 generated per document (CI; 400 by default)', '20,328', '20,214', '114', '0'],
+    ['libxml2 2.9.13, more seeds', '≈ 160,000', '—', '—', '0'],
+    ['libxml2 2.15.4, hand-written', '2,328', '2,248', '80', '0'],
+    ['CI: 2.15 (Ubuntu), 2.12 (Windows), hand-written', '2,328 each', '—', '—', '0'],
   ];
 
   protected readonly deviations: Row[] = [

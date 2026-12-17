@@ -75,6 +75,8 @@
 "ceiling("
 "round("
 "a:"
+"b:"
+"d:"
 "xml:"
 "\x00"
 "<r>"

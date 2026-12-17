@@ -10,8 +10,9 @@ import type { Row } from './table';
     <h2>Performance</h2>
 
     <p>
-      Criterion benchmarks, expression compiled once, mean time per evaluation on an Apple M5 Max,
-      with the default step budget. Throughput is in evaluations per second, and in bytes of document
+      Criterion benchmarks, expression compiled once, mean time per evaluation on an Apple M5 Max
+      (measured under load: an idle machine is faster), with the default step budget, which every
+      evaluation pays for: each node visited and each part of the expression counts a step. Throughput is in evaluations per second, and in bytes of document
       per second when parsing is included.
     </p>
 
@@ -29,7 +30,7 @@ import type { Row } from './table';
 
     <div class="callout">
       <strong>For a broker, the cost per message is parsing.</strong> Parsing a 633-byte message and
-      matching a selector takes 2&nbsp;µs, of which the match is 0.07 to 0.4&nbsp;µs. Parse each
+      matching a selector takes under 3&nbsp;µs, of which the match is 0.1 to 0.5&nbsp;µs. Parse each
       message once, and evaluate every selector on the same <code>Document</code>.
     </div>
 
@@ -52,38 +53,49 @@ export class PerformanceComponent {
     {
       title: 'Small document: a 633-byte order message',
       rows: [
-        ["/order/@type = 'express'", '68 ns', '14.7 M/s'],
-        ['/order/total > 100', '113 ns', '8.9 M/s'],
-        ["contains(/order/customer/name, 'Ada') and /order/@priority >= 5", '259 ns', '3.9 M/s'],
-        ["//price[@currency = 'EUR'] > 140", '364 ns', '2.7 M/s'],
-        ['/order/lines/line[@qty > 3]/price < 5', '394 ns', '2.5 M/s'],
-        ['count(//line) = 3 and sum(//line/@qty) = 8', '421 ns', '2.4 M/s'],
+        ["/order/@type = 'express'", '105 ns', '9.6 M/s'],
+        ['/order/total > 100', '139 ns', '7.2 M/s'],
+        ["contains(/order/customer/name, 'Ada') and /order/@priority >= 5", '305 ns', '3.3 M/s'],
+        ["//price[@currency = 'EUR'] > 140", '438 ns', '2.3 M/s'],
+        ['count(//line) = 3 and sum(//line/@qty) = 8', '443 ns', '2.3 M/s'],
+        ['/order/lines/line[@qty > 3]/price < 5', '454 ns', '2.2 M/s'],
       ],
     },
     {
       title: 'Medium document: an 88 KB catalogue of 600 items',
       rows: [
-        ['string(/catalog/item[last()]/name)', '6.4 µs', '157,000 /s'],
-        ['string-length(/)', '17.7 µs', '56,000 /s'],
-        ['count(//*)', '22.4 µs', '45,000 /s'],
-        ['sum(//price)', '29.5 µs', '34,000 /s'],
-        ["count(/catalog/item[@category = 'garden'][price > 100])", '50.8 µs', '20,000 /s'],
-        ["//item[@sku = 'S0599']", '54.0 µs', '18,500 /s'],
+        ['string(/catalog/item[last()]/name)', '7.7 µs', '129,000 /s'],
+        ['string-length(/)', '17.7 µs', '57,000 /s'],
+        ['count(//*)', '28.3 µs', '35,000 /s'],
+        ['sum(//price)', '32.7 µs', '31,000 /s'],
+        ["//item[@sku = 'S0599']", '61.6 µs', '16,000 /s'],
+        ["count(/catalog/item[@category = 'garden'][price > 100])", '66.0 µs', '15,000 /s'],
+      ],
+    },
+    {
+      title: 'Large document: 2 MB, 50,000 sibling records',
+      rows: [
+        ['/log/entry[1]/@id = /log/entry/@id', '1.3 ms', '750 /s'],
+        ['count(/log/entry/following-sibling::entry[1])', '1.6 ms', '610 /s'],
+        ["count(/log/entry[@level = 'warn']/preceding::msg)", '4.9 ms', '205 /s'],
+        ["string-length(translate(/log, 'aeiou', 'AEIOU'))", '4.9 ms', '203 /s'],
+        ["boolean(//entry[@level = 'error'][msg = 'event 49997 on host47'])", '5.0 ms', '202 /s'],
       ],
     },
     {
       title: 'Parsing and matching, per document',
       rows: [
-        ["633 bytes, /order/@type = 'express'", '2.03 µs', '297 MiB/s'],
-        ["88 KB, //item[@sku = 'S0599']", '317 µs', '264 MiB/s'],
+        ["633 bytes, /order/@type = 'express'", '2.7 µs', '222 MiB/s'],
+        ["88 KB, //item[@sku = 'S0599']", '387 µs', '216 MiB/s'],
+        ['2 MB, count(/log/entry/following-sibling::entry[1])', '15.1 ms', '223 MiB/s'],
       ],
     },
     {
       title: 'Compilation',
       rows: [
-        ['string-length(/)', '0.22 µs', ''],
-        ['/order/total > 100', '0.32 µs', ''],
-        ["count(/catalog/item[@category = 'garden'][price > 100])", '0.91 µs', ''],
+        ['string-length(/)', '0.23 µs', ''],
+        ['/order/total > 100', '0.31 µs', ''],
+        ["count(/catalog/item[@category = 'garden'][price > 100])", '0.87 µs', ''],
       ],
     },
   ];

@@ -2,6 +2,18 @@
 
 ## NEXT RELEASE
 
+### Breaking
+
+- Documents and expressions that 0.1.0 accepted can now be refused: more
+  than 256 attributes on an element or 1,024 namespace declarations in a
+  document (new `ParseOptions` limits), expressions nesting more than 31
+  levels (`MAX_NESTING` is 32), and evaluations that exceed the step
+  budget, which now counts every part of the expression and string bytes.
+- A DTD is refused as `DocumentError::DtdNotAllowed`, and too many nodes as
+  `TooManyNodes`, instead of `Xml(..)`; `max_depth` counts elements only and
+  `max_nodes` no longer counts the root; `Namespaces` ignores bindings no
+  expression could use.
+
 ### Security
 
 - `translate()` is linear in its arguments (it was quadratic): a short

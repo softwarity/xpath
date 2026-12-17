@@ -182,6 +182,11 @@ fn number_functions() {
     assert!(n(&d, "sum(/r/*)").is_nan());
     assert_eq!(n(&d, "floor(1.5)"), 1.0);
     assert_eq!(n(&d, "floor(-1.5)"), -2.0);
+    assert_eq!(n(&d, "floor(0.5)"), 0.0);
+    assert_eq!(n(&d, "1 div floor(0.5)"), f64::INFINITY);
+    assert_eq!(n(&d, "ceiling(0.5)"), 1.0);
+    assert_eq!(n(&d, "floor(-0.5)"), -1.0);
+    assert_eq!(n(&d, "floor(0)"), 0.0);
     assert_eq!(n(&d, "ceiling(1.5)"), 2.0);
     assert_eq!(n(&d, "ceiling(-1.5)"), -1.0);
     assert_eq!(n(&d, "1 div ceiling(-0.5)"), f64::NEG_INFINITY);

@@ -51,8 +51,10 @@ const MAX_SHELL_ARG: usize = 380;
 /// Documented differences between libxml2 and the Recommendation, where this
 /// crate follows the Recommendation. Hand-written expressions that hit one
 /// are annotated `#! class` in `expressions.txt`; the others are recognized
-/// automatically (`number-parsing` too, when libxml2 reads 0 where we read
-/// NaN or the expression has a literal with an exponent).
+/// automatically from their own signature: `number-format` (an exponent, or
+/// 15 significant digits, on libxml2's side), `xmlns-undeclaration`,
+/// `namespace-node-order` and `libxml2-inconsistent` (libxml2 contradicting
+/// its own answers).
 const KNOWN_DEVIATIONS: &[(&str, &str)] = &[
     (
         "number-format",
@@ -123,7 +125,8 @@ fn local(name: &str) -> String {
 fn info(n: &XPathNode) -> NodeInfo {
     let (kind, name) = match n.node_type() {
         NodeType::Root => ("root", String::new()),
-        NodeType::Element => ("element", n.local_name().to_string()),
+        // libxml2 lists elements by qualified name, attributes by local name.
+        NodeType::Element => ("element", n.name().into_owned()),
         NodeType::Attribute => ("attribute", n.local_name().to_string()),
         NodeType::Namespace => ("namespace", n.local_name().to_string()),
         NodeType::Text => ("text", String::new()),
@@ -238,7 +241,7 @@ fn parse_answer(segment: &str) -> Answer {
             let href = |w: &str| w.strip_prefix("href=").unwrap_or("").to_string();
             let node = match words.first().copied().unwrap_or("") {
                 "/" => ("root".into(), String::new(), String::new()),
-                "ELEMENT" => ("element".into(), local(&word(1)), String::new()),
+                "ELEMENT" => ("element".into(), word(1), String::new()),
                 "ATTRIBUTE" => ("attribute".into(), local(&word(1)), String::new()),
                 "TEXT" => ("text".into(), String::new(), String::new()),
                 "COMMENT" => ("comment".into(), String::new(), String::new()),
@@ -407,14 +410,31 @@ fn tokens(s: &str) -> Vec<(bool, String)> {
     out
 }
 
-/// Whether two strings differ only in how numbers are written (libxml2's
-/// `%.15g` versus the shortest round-trip decimal), with equal values.
+/// Whether two strings differ only in how numbers are written, the way
+/// libxml2 writes them: with an exponent, or rounded to 15 significant
+/// digits where ours, the shortest round-trip decimal, has more. Any other
+/// difference in a number (`100.0` for `100`) is not this deviation.
 fn same_modulo_number_format(ours: &str, theirs: &str) -> bool {
     let (a, b) = (tokens(ours), tokens(theirs));
     a.len() == b.len()
-        && a.iter().zip(&b).all(|((ka, ta), (kb, tb))| {
-            ka == kb && (ta == tb || (*ka && ta.parse::<f64>().is_ok_and(|x| numbers_agree(x, tb))))
-        })
+        && a.iter()
+            .zip(&b)
+            .all(|((ka, ta), (kb, tb))| ka == kb && (ta == tb || (*ka && libxml2_writes(ta, tb))))
+}
+
+/// Whether `theirs` is how libxml2 prints the number we print as `ours`.
+fn libxml2_writes(ours: &str, theirs: &str) -> bool {
+    let (Ok(o), Ok(t)) = (ours.parse::<f64>(), theirs.parse::<f64>()) else {
+        return false;
+    };
+    let significant = ours
+        .trim_start_matches(['-', '0', '.'])
+        .chars()
+        .filter(char::is_ascii_digit)
+        .count();
+    let rounded_15 = format!("{o:.14e}").parse::<f64>().ok();
+    (theirs.contains('e') && numbers_agree(o, theirs))
+        || (significant > 15 && rounded_15 == Some(t))
 }
 
 #[derive(Default)]
@@ -513,6 +533,7 @@ fn explain_probe(
     expr: &str,
     doc: &Path,
     xmllint: &Path,
+    monotonic: &mut Option<bool>,
 ) -> Option<&'static str> {
     let n = &mine[position - 1];
     let expected = f64::from(n.index);
@@ -532,13 +553,17 @@ fn explain_probe(
         Answer::Num(t) => t.trim().parse::<f64>().ok(),
         _ => None,
     };
-    // The listings already agree (compare_nodes checks that first): a
-    // position whose node is in no element of that set means libxml2's
-    // `(E)[i]` picked a node outside its own E.
+    // libxml2's `(E)[i]` is a node its own E does not contain: confirmed by
+    // libxml2 itself, so that a wrong node of ours is never excused.
     if theirs.is_some_and(|t| !mine.iter().any(|m| f64::from(m.index) == t)) {
-        return Some("libxml2-inconsistent");
+        let outside = format!("count(({expr})[{position}] | {expr}) - count({expr})");
+        if xpath_spawn(xmllint, doc, &outside).is_some_and(|t| t.trim() != "0") {
+            return Some("libxml2-inconsistent");
+        }
     }
     // libxml2 put a namespace node of some element where we have another node.
+    // (A blind spot: our own namespace-node order is checked by the unit
+    // tests, not here.)
     if n.kind == "namespace"
         || mine
             .iter()
@@ -547,7 +572,10 @@ fn explain_probe(
         return Some("namespace-node-order");
     }
     let strict = mine.iter().all(|m| m.tree);
-    if !libxml2_order_is_monotonic(mine.len(), strict, expr, doc, xmllint) {
+    let ordered = *monotonic.get_or_insert_with(|| {
+        libxml2_order_is_monotonic(mine.len().min(MAX_PROBES), strict, expr, doc, xmllint)
+    });
+    if !ordered {
         return Some("libxml2-inconsistent");
     }
     None
@@ -608,13 +636,14 @@ fn compare_nodes(
         ));
     }
     let mut unexplained = Vec::new();
+    let mut monotonic = None;
     for (q, a) in answers {
         match (q, a) {
             (Query::Probe { position }, a) => {
                 let n = &mine[position - 1];
                 let agrees = matches!(a, Answer::Num(t) if t.trim().parse::<f64>().ok() == Some(f64::from(n.index)));
                 if !agrees {
-                    match explain_probe(mine, *position, a, expr, doc, xmllint) {
+                    match explain_probe(mine, *position, a, expr, doc, xmllint, &mut monotonic) {
                         Some(class) => explained = explained.or(Some(class)),
                         None => unexplained.push(format!(
                             "{} {position}: our document position {}, libxml2 {a:?}",
@@ -717,20 +746,6 @@ fn compare_string(s: &str, theirs: Option<String>) -> Verdict {
     }
 }
 
-/// Whether libxml2's finite number, where we have NaN, comes from its lenient
-/// number parsing: it reads a lone sign as 0, and exponents, which only a
-/// literal of the expression can bring (the corpus documents have none).
-fn lenient_number(theirs: &str, expr: &str) -> bool {
-    let finite = theirs.parse::<f64>().is_ok_and(f64::is_finite);
-    let zero = theirs == "0" || theirs == "-0";
-    let exponent_literal = expr
-        .split(['\'', '"'])
-        .skip(1)
-        .step_by(2)
-        .any(|lit| lit.contains(['e', 'E']));
-    finite && (zero || exponent_literal)
-}
-
 /// Whether a difference on an annotated expression has the signature of its
 /// documented class, so that an annotation cannot hide another bug.
 fn annotation_holds(class: &str, case: &Case, answers: &[(Query, Answer)]) -> bool {
@@ -790,9 +805,6 @@ fn judge(case: &Case, answers: Vec<(Query, Answer)>, doc: &Path, xmllint: &Path)
         (o, Some(Answer::Error)) => Verdict::Fail(format!("libxml2 rejects, we return {o:?}")),
         (Outcome::Bool(b), Some(Answer::Bool(t))) if *b == t => Verdict::Agree,
         (Outcome::Num(n), Some(Answer::Str(t))) if numbers_agree(*n, &t) => Verdict::Agree,
-        (Outcome::Num(n), Some(Answer::Str(t))) if n.is_nan() && lenient_number(&t, expr) => {
-            Verdict::Deviation("number-parsing", format!("ours NaN, libxml2 {t}"))
-        }
         (Outcome::Str(_), Some(Answer::Bool(true))) => Verdict::Agree,
         (Outcome::Str(s), Some(Answer::Bool(false))) => {
             compare_string(s, xpath_spawn(xmllint, doc, expr))

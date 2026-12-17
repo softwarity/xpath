@@ -59,8 +59,8 @@ functions. Where the Recommendation leaves a choice to the implementation:
 
 Correctness is checked by unit tests of every grammar rule, function and
 conversion rule, by a fuzz target, and by differential tests against
-libxml2, the reference implementation: thousands of hand-written and
-generated expressions on a corpus of documents, with no unexplained
+libxml2, the reference implementation: 388 hand-written expressions and
+thousands of generated ones on a corpus of documents, with no unexplained
 difference. libxml2 departs from the Recommendation in a few places, where
 this crate follows the Recommendation:
 

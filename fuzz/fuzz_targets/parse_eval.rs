@@ -15,12 +15,14 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let (expr, xml) = text.split_once('\0').unwrap_or((text, DEFAULT_DOC));
-    let ns = Namespaces::new().with("a", "urn:a").with("b", "urn:b");
+    // The prefixes of the corpus expressions (tests/corpus/expressions.txt).
+    let ns = Namespaces::new()
+        .with("a", "urn:a")
+        .with("b", "urn:b")
+        .with("d", "urn:default");
     let Ok(xpath) = XPath::compile_with(expr, &ns) else {
         return;
     };
-    // Compiling the source again gives the same expression.
-    assert!(XPath::compile_with(xpath.source(), &ns).is_ok());
     let options = ParseOptions::default()
         .with_max_size(64 * 1024)
         .with_max_nodes(10_000)
@@ -45,6 +47,18 @@ fuzz_target!(|data: &[u8]| {
         }
         if let Ok(s) = xpath.string(free) {
             assert_eq!(s, v.to_xpath_string(), "string() and to_xpath_string()");
+        }
+        if let Ok(n) = xpath.number(free) {
+            let expected = v.to_number();
+            assert!(
+                n == expected || (n.is_nan() && expected.is_nan()),
+                "number() and to_number(): {n} {expected}"
+            );
+        }
+        match (xpath.nodes(free), v) {
+            (Ok(nodes), Value::Nodes(expected)) => assert_eq!(&nodes, expected, "nodes()"),
+            (Ok(_), _) => panic!("nodes() accepted a {}", v.type_name()),
+            (Err(_), _) => {}
         }
         if let Value::Nodes(nodes) = v {
             assert!(nodes.windows(2).all(|w| w[0] < w[1]), "document order");

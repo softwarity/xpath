@@ -1,5 +1,5 @@
 //! Criterion benchmarks: compile once, evaluate on a small (633 bytes, a
-//! typical message body) and a medium (88 KB) document.
+//! typical message body), a medium (88 KB) and a large (about 2 MB) document.
 //!
 //! Run with `cargo bench`. Evaluation throughput is in evaluations per
 //! second, parsing plus matching in bytes of document per second.
@@ -45,6 +45,42 @@ fn medium_document() -> String {
     s
 }
 
+/// About 2 MB: 50,000 sibling records, for the paths that walk many nodes.
+fn large_document() -> String {
+    let mut s = String::from("<log>");
+    for i in 0..50_000 {
+        write!(
+            s,
+            r#"<entry id="{i}" level="{}"><msg>event {i} on host{}</msg></entry>"#,
+            ["info", "warn", "error"][i % 3],
+            i % 50
+        )
+        .unwrap();
+    }
+    s.push_str("</log>");
+    s
+}
+
+const LARGE: &[(&str, &str)] = &[
+    (
+        "next sibling of each",
+        "count(/log/entry/following-sibling::entry[1])",
+    ),
+    (
+        "existence with predicate",
+        "boolean(//entry[@level = 'error'][msg = 'event 49997 on host47'])",
+    ),
+    (
+        "translate a long string",
+        "string-length(translate(/log, 'aeiou', 'AEIOU'))",
+    ),
+    ("node-set equality", "/log/entry[1]/@id = /log/entry/@id"),
+    (
+        "preceding from many",
+        "count(/log/entry[@level = 'warn']/preceding::msg)",
+    ),
+];
+
 const SMALL: &[(&str, &str)] = &[
     ("attribute equality", "/order/@type = 'express'"),
     ("numeric comparison", "/order/total > 100"),
@@ -87,6 +123,7 @@ fn bench(c: &mut Criterion) {
     for (label, text, cases) in [
         ("small", small_document(), SMALL),
         ("medium", medium_document(), MEDIUM),
+        ("large", large_document(), LARGE),
     ] {
         let doc = Document::parse(&text).unwrap();
         // Evaluations per second: most expressions touch a few nodes, so the
