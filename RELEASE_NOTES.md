@@ -73,7 +73,9 @@
 - Descendant steps from nodes of two documents (through a variable) missed
   some nodes.
 
-### Initial release (0.1.0)
+---
+
+## 0.1.0
 
 - XPath 1.0 parser: the full grammar, with the lexical disambiguation rules
   of section 3.7, static type checks, and errors with byte positions.
