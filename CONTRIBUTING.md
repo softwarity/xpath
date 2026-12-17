@@ -38,6 +38,18 @@ cargo +nightly fuzz run parse_eval -- -max_total_time=300 -max_len=70000 -dict=f
 
 Benchmarks: `cargo bench`.
 
+The `compare` crate (not published) measures xpath against sxd-xpath, libxml,
+uppsala and xee-xpath, for the Comparison and Performance pages of the site.
+It needs libxml2 and pkg-config (`brew install libxml2` and
+`PKG_CONFIG_PATH=/opt/homebrew/opt/libxml2/lib/pkgconfig` on macOS,
+`apt install libxml2-dev pkg-config` on Debian and Ubuntu):
+
+```sh
+cargo bench -p xpath-compare                                  # speed
+cargo run --release -p xpath-compare --bin comparison         # hostile input, memory
+cargo run --release -p xpath-compare --bin conformance        # the corpus through every crate
+```
+
 ## Release notes
 
 Every change worth telling goes in `RELEASE_NOTES.md`, under

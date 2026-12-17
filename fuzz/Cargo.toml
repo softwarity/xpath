@@ -4,6 +4,9 @@ version = "0.0.0"
 publish = false
 edition = "2024"
 
+# A workspace of its own, with its own lockfile, outside the crate's.
+[workspace]
+
 [package.metadata]
 cargo-fuzz = true
 

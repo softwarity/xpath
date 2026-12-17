@@ -20,6 +20,7 @@ html {
   --accent-blue: #58a6ff;
   --accent-purple: #a371f7;
   --accent-yellow: #d29922;
+  --accent-green: #3fb950;
   --border-color: #30363d;
   --icon-size: 18px;
 }
@@ -157,6 +158,43 @@ table {
 
   tbody tr:hover {
     background-color: color-mix(in srgb, var(--accent-blue) 4%, transparent);
+  }
+}
+
+td.num, th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+// The best of a row of measurements, as on the other Softwarity sites.
+td.best {
+  color: var(--accent-green);
+  font-weight: 600;
+}
+
+// A measurement of a wrong result: shown, never the best.
+td.wrong {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+// Feature marks of the comparison: yes, partly, no.
+td.mark {
+  text-align: center;
+  white-space: nowrap;
+
+  &.yes {
+    color: var(--accent-green);
+    font-weight: 600;
+  }
+
+  &.part {
+    color: var(--accent-yellow);
+  }
+
+  &.no {
+    color: var(--text-muted);
   }
 }
 

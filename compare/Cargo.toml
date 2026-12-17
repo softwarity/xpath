@@ -1,0 +1,23 @@
+[package]
+name = "xpath-compare"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Benchmarks and comparison of xpath against other XPath crates"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+xpath = { path = ".." }
+sxd-document = "0.3.2"
+sxd-xpath = "0.4.2"
+libxml = "0.3.28"
+uppsala = "0.12.4"
+xee-xpath = "0.1.5"
+libc = "0.2.191"
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "xpath"
+harness = false

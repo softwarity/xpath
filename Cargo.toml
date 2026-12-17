@@ -10,7 +10,7 @@ homepage = "https://softwarity.github.io/xpath/"
 readme = "README.md"
 keywords = ["xpath", "xml", "query", "selector"]
 categories = ["parser-implementations", "text-processing"]
-exclude = ["/.github", "/docs", "/fuzz", "/tests", "clippy.toml"]
+exclude = ["/.github", "/compare", "/docs", "/fuzz", "/tests", "clippy.toml"]
 
 [dependencies]
 roxmltree = "0.21.3"
@@ -32,3 +32,6 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 # XPath compares IEEE doubles exactly, by definition.
 float_cmp = "allow"
+
+[workspace]
+members = [".", "compare"]

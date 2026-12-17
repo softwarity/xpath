@@ -32,5 +32,10 @@ export const routes: Routes = [
     title: 'Performance · xpath',
     loadComponent: () => import('./pages/performance.component').then((m) => m.PerformanceComponent),
   },
+  {
+    path: 'comparison',
+    title: 'Comparison · xpath',
+    loadComponent: () => import('./pages/comparison.component').then((m) => m.ComparisonComponent),
+  },
   { path: '**', redirectTo: '' },
 ];
