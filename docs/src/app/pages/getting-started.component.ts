@@ -8,6 +8,16 @@ import { CodeComponent } from '../code/code.component';
   template: `
     <h2>Getting started</h2>
 
+    <div class="callout">
+      <strong>Why this crate.</strong> It was written for
+      <a href="https://softwarity.github.io/kalahari/" target="_blank" rel="noopener">Kalahari</a>, an AMQP 1.0
+      and MQTT message broker in Rust that speaks the Apache Artemis dialect. Artemis lets a consumer
+      filter messages with <code>XPATH '…'</code> selectors over XML bodies, evaluated by Java's XPath 1.0
+      implementation, so Kalahari needed the same language, with the same answers, on documents and
+      expressions it cannot trust. The crate knows nothing about brokers: it is a general XPath 1.0
+      evaluator, and Kalahari is its first user.
+    </div>
+
     <app-code lang="toml" [code]="install" />
 
     <p>
