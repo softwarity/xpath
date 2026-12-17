@@ -1,0 +1,88 @@
+use std::collections::HashMap;
+
+/// The namespace URI permanently bound to the `xml` prefix.
+pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// Prefix-to-URI bindings used to resolve prefixed names in an expression.
+///
+/// XPath 1.0 takes namespace declarations from the evaluation context, not
+/// from the document: a name test `p:item` matches elements whose namespace
+/// URI is the one bound to `p` here, whatever prefix the document uses.
+/// Unprefixed names always mean the null namespace. The `xml` prefix is
+/// always bound to [`XML_NAMESPACE`].
+///
+/// ```
+/// use xpath::{Document, Namespaces, XPath};
+///
+/// let ns = Namespaces::new().with("o", "urn:orders");
+/// let xpath = XPath::compile_with("/o:order/o:id", &ns)?;
+/// let doc = Document::parse(r#"<order xmlns="urn:orders"><id>7</id></order>"#)?;
+/// assert_eq!(xpath.string(&doc)?, "7");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Namespaces {
+    map: HashMap<String, String>,
+}
+
+impl Namespaces {
+    /// An empty map (the `xml` prefix is still bound).
+    ///
+    /// ```
+    /// # use xpath::Namespaces;
+    /// assert_eq!(Namespaces::new().get("xml"), Some(xpath::XML_NAMESPACE));
+    /// ```
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Binds `prefix` to `uri`, returning the URI it was bound to before.
+    ///
+    /// ```
+    /// # use xpath::Namespaces;
+    /// let mut ns = Namespaces::new();
+    /// assert_eq!(ns.insert("a", "urn:a"), None);
+    /// assert_eq!(ns.insert("a", "urn:b"), Some("urn:a".to_string()));
+    /// ```
+    pub fn insert(&mut self, prefix: impl Into<String>, uri: impl Into<String>) -> Option<String> {
+        self.map.insert(prefix.into(), uri.into())
+    }
+
+    /// Builder form of [`insert`](Self::insert).
+    ///
+    /// ```
+    /// # use xpath::Namespaces;
+    /// let ns = Namespaces::new().with("a", "urn:a");
+    /// assert_eq!(ns.get("a"), Some("urn:a"));
+    /// ```
+    #[must_use]
+    pub fn with(mut self, prefix: impl Into<String>, uri: impl Into<String>) -> Self {
+        self.insert(prefix, uri);
+        self
+    }
+
+    /// The URI bound to `prefix`, if any.
+    ///
+    /// ```
+    /// # use xpath::Namespaces;
+    /// assert_eq!(Namespaces::new().get("a"), None);
+    /// ```
+    pub fn get(&self, prefix: &str) -> Option<&str> {
+        match self.map.get(prefix) {
+            Some(uri) => Some(uri),
+            None if prefix == "xml" => Some(XML_NAMESPACE),
+            None => None,
+        }
+    }
+}
+
+impl<P: Into<String>, U: Into<String>> FromIterator<(P, U)> for Namespaces {
+    fn from_iter<I: IntoIterator<Item = (P, U)>>(iter: I) -> Self {
+        Namespaces {
+            map: iter
+                .into_iter()
+                .map(|(p, u)| (p.into(), u.into()))
+                .collect(),
+        }
+    }
+}

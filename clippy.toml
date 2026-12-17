@@ -1,0 +1,1 @@
+doc-valid-idents = ["XPath", "QName", "NCName", "IEEE", "CDATA", ".."]
