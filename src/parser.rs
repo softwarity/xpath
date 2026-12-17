@@ -11,7 +11,10 @@ use crate::namespaces::Namespaces;
 /// Maximum nesting depth of an expression: parentheses, predicates and
 /// function arguments each open one level. Deeper expressions are rejected
 /// with [`ErrorKind::TooDeep`](crate::ErrorKind::TooDeep), which bounds the
-/// recursion of both compilation and evaluation.
+/// recursion of both compilation and evaluation: the deepest expressions need
+/// about 300 KiB of stack in a release build and 1.2 MiB in a debug build,
+/// within the 2 MiB of a tokio worker thread. Operator chains and location
+/// paths do not nest, so their length is not limited.
 pub const MAX_NESTING: usize = 64;
 
 struct Parser<'s, 'n> {

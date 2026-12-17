@@ -328,3 +328,34 @@ fn namespace_undeclaration_is_the_null_namespace() {
     assert_eq!(s(&d, "name(//u)"), "u");
     assert_eq!(sel(&d, "//u/namespace::*"), ["ns:xml"]);
 }
+
+#[test]
+fn maximal_nesting_fits_in_a_small_stack() {
+    // The deepest expressions the compiler accepts, evaluated on a thread
+    // with the 2 MiB stack of tokio's worker threads, even in a debug build
+    // (they need about 1.2 MiB there, 300 KiB in release).
+    let depth = xpath::MAX_NESTING - 1;
+    let exprs = [
+        format!("{}1{}", "(".repeat(depth), ")".repeat(depth)),
+        format!("{}1{}", "-(".repeat(depth), ")".repeat(depth)),
+        format!("//*{}{}", "[*".repeat(depth), "]".repeat(depth)),
+        format!("{}'a'{}", "concat('x', ".repeat(depth), ")".repeat(depth)),
+        format!("{}//*{}", "(".repeat(depth), ")[1]".repeat(depth)),
+        format!(
+            "{}1{}",
+            "-(1 + 2 * (".repeat(depth / 2),
+            "))".repeat(depth / 2)
+        ),
+    ];
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let d = Document::parse("<a><b><c/></b></a>").unwrap();
+            for e in &exprs {
+                let x = XPath::compile(e).unwrap_or_else(|err| panic!("{e}: {err}"));
+                x.evaluate(&d).unwrap();
+            }
+        })
+        .unwrap();
+    handle.join().unwrap();
+}

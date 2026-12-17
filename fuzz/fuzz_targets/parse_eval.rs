@@ -1,0 +1,56 @@
+//! Compiles and evaluates arbitrary input: `expression NUL document`, or an
+//! expression alone against a fixed document. The crate must never panic,
+//! and the step budget plus the document limits keep time and memory bounded.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use xpath::{Context, Document, Limits, Namespaces, ParseOptions, Value, Variables, XPath};
+
+const DEFAULT_DOC: &str = r#"<?pi data?><r xmlns:a="urn:a" xml:lang="en" id="1"><a:x a:y="2">t<![CDATA[c]]></a:x><!--c--><b n="-1.5"> s <b/></b>tail</r>"#;
+
+fuzz_target!(|data: &[u8]| {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    let (expr, xml) = text.split_once('\0').unwrap_or((text, DEFAULT_DOC));
+    let ns = Namespaces::new().with("a", "urn:a").with("b", "urn:b");
+    let Ok(xpath) = XPath::compile_with(expr, &ns) else {
+        return;
+    };
+    let mut options = ParseOptions::default();
+    options.max_size = 64 * 1024;
+    options.max_nodes = 10_000;
+    options.allow_dtd = true;
+    let Ok(doc) = Document::parse_with(xml, &options) else {
+        return;
+    };
+    let mut vars = Variables::new();
+    vars.set("n", 1.5).set("s", "1").set("t", true);
+    if let Ok(Value::Nodes(nodes)) = XPath::compile("//node() | //@*").unwrap().evaluate(&doc) {
+        vars.set("nodes", nodes);
+    }
+    let limits = Limits::default().with_max_steps(200_000);
+    let ctx = Context::new(&doc).with_variables(&vars).with_limits(limits);
+    let value = xpath.evaluate(ctx);
+    if let Ok(v) = &value {
+        // Conversions must not panic either.
+        let _ = (v.to_boolean(), v.to_number(), v.to_xpath_string());
+        if let Value::Nodes(nodes) = v {
+            for n in nodes.iter().take(64) {
+                let _ = (
+                    n.name(),
+                    n.local_name(),
+                    n.namespace_uri(),
+                    n.string_value(),
+                );
+                // Every node can serve as a context node.
+                let _ = xpath.matches(Context::new(*n).with_limits(limits).with_variables(&vars));
+            }
+        }
+    }
+    let _ = xpath.matches(ctx);
+    let _ = xpath.string(ctx);
+    let _ = xpath.number(ctx);
+    let _ = xpath.nodes(ctx);
+});

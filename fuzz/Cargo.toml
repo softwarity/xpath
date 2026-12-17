@@ -1,0 +1,19 @@
+[package]
+name = "xpath-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+xpath = { path = ".." }
+
+[[bin]]
+name = "parse_eval"
+path = "fuzz_targets/parse_eval.rs"
+test = false
+doc = false
+bench = false
