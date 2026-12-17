@@ -1,0 +1,2 @@
+<t xml:lang="en"><s xml:lang="EN-us">Hello, World!</s><s xml:lang="fr-CA">Ça va? «oui»</s><s>tab	and
+newline</s><s>  lead and trail  </s><s>'single' and "double"</s><s>日本語テキスト</s><s>𝄞 clef</s><s/><s>12</s><s>-1.5</s><s>.5</s><s>5.</s><s>0x1F</s><s>+3</s><w a="1" b="1"/><w a="2" b="3"/></t>

@@ -1,0 +1,1159 @@
+//! Differential tests against libxml2 (`xmllint --shell`), the reference
+//! XPath 1.0 implementation.
+//!
+//! Every expression of `tests/corpus/expressions.txt`, plus expressions
+//! generated from each document's vocabulary, is evaluated by this crate and
+//! by libxml2 on every document of `tests/corpus`, and the results are
+//! compared:
+//!
+//! - errors: both must refuse the expression;
+//! - booleans: compared exactly;
+//! - numbers: libxml2 prints 15 significant digits, so values are compared
+//!   with that precision (NaN and infinities exactly);
+//! - strings: libxml2 evaluates `(E) = 'expected'` itself, so no output
+//!   formatting gets in the way;
+//! - node-sets: same size, same node types and names in the same order, and
+//!   the same document position for (up to) the first and last five nodes.
+//!
+//! Known libxml2 deviations from the Recommendation are classified, not
+//! counted as failures; see `KNOWN_DEVIATIONS` and the summary printed at
+//! the end (`cargo test --test differential -- --nocapture`).
+//!
+//! Environment: `XMLLINT` (path to the binary), `XPATH_DIFF_GENERATED`
+//! (generated expressions per document, default 400), `XPATH_DIFF_SEED`,
+//! `XPATH_REQUIRE_XMLLINT=1` (fail instead of skipping when xmllint is
+//! missing, as CI does).
+
+#![allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    clippy::match_same_arms,
+    clippy::needless_pass_by_value
+)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use xpath::{Document, Namespaces, NodeType, Value, XPath, XPathNode};
+
+const PREFIXES: [(&str, &str); 3] = [("a", "urn:a"), ("b", "urn:b"), ("d", "urn:default")];
+
+/// libxml2's interactive shell truncates command arguments at 400 bytes.
+const MAX_SHELL_ARG: usize = 380;
+
+/// Documented differences between libxml2 and the Recommendation, where this
+/// crate follows the Recommendation. Hand-written expressions that hit one
+/// are annotated `#! class` in `expressions.txt`; the others are recognized
+/// automatically (and `number-parsing` too when libxml2 reads NaN as 0).
+const KNOWN_DEVIATIONS: &[(&str, &str)] = &[
+    (
+        "number-format",
+        "string(number): libxml2 prints at most 15 significant digits and uses exponents \
+         (1e-07, 1e+10); section 4.2 requires the shortest round-trip decimal without exponent",
+    ),
+    (
+        "number-parsing",
+        "libxml2 accepts exponents (1e3) in number literals and in number(string), and \
+         reads malformed strings such as '-' as 0; XPath 1.0 numbers have no exponent \
+         and number() of anything that is not a Number is NaN (section 4.4)",
+    ),
+    (
+        "following-from-attribute",
+        "the following axis of an attribute or namespace node: libxml2 starts after the \
+         owner element's subtree; section 5 puts attributes before the owner's children, \
+         so those children follow the attribute",
+    ),
+    (
+        "namespace-node-order",
+        "in a node-set that mixes namespace nodes with other nodes, libxml2 does not \
+         always sort the namespace nodes in document order (section 5: after their \
+         element, before its attributes and children), so positions differ",
+    ),
+    (
+        "xmlns-undeclaration",
+        "libxml2 creates a namespace node for xmlns=\"\"; section 5.4 creates namespace \
+         nodes for bindings only",
+    ),
+    (
+        "libxml2-inconsistent",
+        "libxml2 contradicts itself: its shell listing or a positional probe disagrees \
+         with its own count() or with xmllint --xpath on the same expression, and that \
+         other answer agrees with ours (for example the listing of .//. drops the root)",
+    ),
+];
+
+// ---------------------------------------------------------------------------
+// Our side
+
+#[derive(Debug, Clone, PartialEq)]
+struct NodeInfo {
+    kind: &'static str,
+    name: String,
+    /// URI of a namespace node, empty otherwise.
+    uri: String,
+    /// Document position (roxmltree id) of the node, or of the owner element
+    /// for attribute and namespace nodes.
+    index: u32,
+    tree: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Outcome {
+    Error(String),
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Nodes(Vec<NodeInfo>),
+}
+
+fn local(name: &str) -> String {
+    name.rsplit(':').next().unwrap_or(name).to_string()
+}
+
+fn info(n: &XPathNode) -> NodeInfo {
+    let (kind, name) = match n.node_type() {
+        NodeType::Root => ("root", String::new()),
+        NodeType::Element => ("element", n.local_name().to_string()),
+        NodeType::Attribute => ("attribute", n.local_name().to_string()),
+        NodeType::Namespace => ("namespace", n.local_name().to_string()),
+        NodeType::Text => ("text", String::new()),
+        NodeType::Comment => ("comment", String::new()),
+        NodeType::ProcessingInstruction => ("pi", n.local_name().to_string()),
+    };
+    let tree = n.as_node().is_some();
+    let owner = if tree { *n } else { n.parent().unwrap() };
+    let uri = if kind == "namespace" {
+        n.string_value().into_owned()
+    } else {
+        String::new()
+    };
+    NodeInfo {
+        kind,
+        name,
+        uri,
+        index: owner.as_node().unwrap().id().get(),
+        tree,
+    }
+}
+
+fn ours(doc: &Document, expr: &str, ns: &Namespaces) -> Outcome {
+    let x = match XPath::compile_with(expr, ns) {
+        Ok(x) => x,
+        Err(e) => return Outcome::Error(e.to_string()),
+    };
+    match x.evaluate(doc) {
+        Err(e) => Outcome::Error(e.to_string()),
+        Ok(Value::Boolean(b)) => Outcome::Bool(b),
+        Ok(Value::Number(n)) => Outcome::Num(n),
+        Ok(Value::String(s)) => Outcome::Str(s),
+        Ok(Value::Nodes(n)) => Outcome::Nodes(n.iter().map(info).collect()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// libxml2 side
+
+/// An XPath literal for `s`, in a form the shell can take on one line.
+fn literal(s: &str) -> String {
+    if !s.contains('\'') {
+        format!("'{s}'")
+    } else if !s.contains('"') {
+        format!("\"{s}\"")
+    } else {
+        let parts: Vec<String> = s.split('\'').map(|p| format!("'{p}'")).collect();
+        format!("concat({}, '')", parts.join(", \"'\", "))
+    }
+}
+
+fn normalize_space(s: &str) -> String {
+    s.split([' ', '\t', '\r', '\n'])
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Queries sent to the shell for one case, and how to read their answers.
+#[derive(Debug, Clone)]
+enum Query {
+    /// `xpath E` (errors, booleans, node-sets).
+    Plain,
+    /// `xpath count(E)`, libxml2's own count of a node-set.
+    Count,
+    /// `xpath string(E)` for numbers.
+    NumberString,
+    /// `xpath (E) = 'lit'`, or with `normalize-space` when the expected
+    /// string has line breaks, which the shell cannot transmit.
+    StringEq,
+    /// A string too long for the shell: fetched with `xmllint --xpath`.
+    Spawn,
+    /// Document position of the i-th node (of its owner element if `!tree`).
+    Probe { position: usize, tree: bool },
+}
+
+/// A node as the shell lists it: kind, local name, and the URI of a
+/// namespace node.
+type Listed = (String, String, String);
+
+#[derive(Debug, Clone)]
+enum Answer {
+    Error,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    Nodes(Vec<Listed>),
+    Other(#[allow(dead_code)] String),
+}
+
+fn parse_answer(segment: &str) -> Answer {
+    let seg = segment.trim_end();
+    if seg.contains("Object is empty") || seg.contains("XPath error") || seg.is_empty() {
+        return Answer::Error;
+    }
+    if let Some(v) = seg.strip_prefix("Object is a Boolean : ") {
+        return Answer::Bool(v.trim() == "true");
+    }
+    if let Some(v) = seg.strip_prefix("Object is a number : ") {
+        return Answer::Num(v.trim().to_string());
+    }
+    if let Some(v) = seg.strip_prefix("Object is a string : ") {
+        return Answer::Str(v.to_string());
+    }
+    if seg.starts_with("Object is a Node Set") {
+        let mut nodes = Vec::new();
+        for line in seg.lines().skip(2) {
+            if !line.starts_with(|c: char| c.is_ascii_digit()) {
+                continue;
+            }
+            let rest = line.trim_start_matches(|c: char| c.is_ascii_digit()).trim();
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let word = |i: usize| words.get(i).copied().unwrap_or("").to_string();
+            let href = |w: &str| w.strip_prefix("href=").unwrap_or("").to_string();
+            let node = match words.first().copied().unwrap_or("") {
+                "/" => ("root".into(), String::new(), String::new()),
+                "ELEMENT" => ("element".into(), local(&word(1)), String::new()),
+                "ATTRIBUTE" => ("attribute".into(), local(&word(1)), String::new()),
+                "TEXT" => ("text".into(), String::new(), String::new()),
+                "COMMENT" => ("comment".into(), String::new(), String::new()),
+                "PI" => ("pi".into(), word(1), String::new()),
+                // "default namespace href=URI"
+                "default" => ("namespace".into(), String::new(), href(&word(2))),
+                // "namespace PREFIX href=URI"
+                "namespace" => ("namespace".into(), word(1), href(&word(2))),
+                other => (other.to_lowercase(), String::new(), String::new()),
+            };
+            nodes.push(node);
+        }
+        return Answer::Nodes(nodes);
+    }
+    Answer::Other(seg.to_string())
+}
+
+fn xmllint() -> Option<PathBuf> {
+    let candidate =
+        std::env::var_os("XMLLINT").map_or_else(|| PathBuf::from("xmllint"), PathBuf::from);
+    Command::new(&candidate)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success() || !o.stderr.is_empty())
+        .map(|_| candidate)
+}
+
+fn run_shell(xmllint: &Path, doc: &Path, commands: &[String]) -> Vec<String> {
+    let mut script = String::new();
+    for (p, u) in PREFIXES {
+        writeln!(script, "setns {p}={u}").unwrap();
+    }
+    for c in commands {
+        script.push_str(c);
+        script.push('\n');
+    }
+    let mut child = Command::new(xmllint)
+        .arg("--shell")
+        .arg(doc)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run xmllint");
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(script.as_bytes()));
+    let out = child.wait_with_output().expect("xmllint output");
+    writer.join().unwrap().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    // One prompt per command: the setns commands, then ours.
+    let segments: Vec<String> = text.split("/ > ").map(str::to_string).collect();
+    let skip = 1 + PREFIXES.len();
+    assert!(
+        segments.len() > skip + commands.len() - 1,
+        "xmllint returned {} segments for {} commands",
+        segments.len(),
+        commands.len()
+    );
+    segments[skip..skip + commands.len()].to_vec()
+}
+
+/// Rewrites the prefixed name tests of `expr` (outside literals) into
+/// equivalent predicates, since `xmllint --xpath` cannot bind prefixes:
+/// `d:x` becomes `*[namespace-uri()='urn:default'][local-name()='x']`, which
+/// selects the same nodes at the same positions.
+fn unprefix(expr: &str) -> String {
+    let mut out = String::new();
+    let mut rest = expr;
+    while let Some(c) = rest.chars().next() {
+        if c == '\'' || c == '"' {
+            let end = rest[1..].find(c).map_or(rest.len(), |i| i + 2);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        let prev = out.chars().last();
+        let starts_name = !prev.is_some_and(|p| p.is_alphanumeric() || "-_.$".contains(p));
+        let found = PREFIXES.iter().find(|(p, _)| {
+            starts_name
+                && rest.starts_with(p)
+                && rest[p.len()..].starts_with(':')
+                && !rest[p.len()..].starts_with("::")
+        });
+        if let Some((p, uri)) = found {
+            let after = &rest[p.len() + 1..];
+            let len = if after.starts_with('*') {
+                1
+            } else {
+                after
+                    .find(|ch: char| !(ch.is_alphanumeric() || "-_.".contains(ch)))
+                    .unwrap_or(after.len())
+            };
+            let local = &after[..len];
+            write!(out, "*[namespace-uri()='{uri}']").unwrap();
+            if local != "*" {
+                write!(out, "[local-name()='{local}']").unwrap();
+            }
+            rest = &after[len..];
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
+fn xpath_spawn(xmllint: &Path, doc: &Path, expr: &str) -> Option<String> {
+    let out = Command::new(xmllint)
+        .arg("--xpath")
+        .arg(format!("string({})", unprefix(expr)))
+        .arg(doc)
+        .output()
+        .ok()?;
+    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    // `--xpath` ends its output with a newline.
+    if s.ends_with('\n') {
+        s.pop();
+    }
+    out.status.success().then_some(s)
+}
+
+// ---------------------------------------------------------------------------
+// Comparison
+
+fn numbers_agree(ours: f64, theirs: &str) -> bool {
+    let theirs = theirs.trim();
+    let t: f64 = match theirs {
+        "NaN" => return ours.is_nan(),
+        "Infinity" => return ours == f64::INFINITY,
+        "-Infinity" => return ours == f64::NEG_INFINITY,
+        _ => match theirs.parse() {
+            Ok(t) => t,
+            Err(_) => return false,
+        },
+    };
+    if ours == t {
+        return true;
+    }
+    // libxml2 prints 15 significant digits.
+    (ours - t).abs() <= 1e-14 * ours.abs().max(t.abs())
+}
+
+/// Splits a string into maximal runs of number characters and the rest.
+fn tokens(s: &str) -> Vec<(bool, String)> {
+    let mut out: Vec<(bool, String)> = Vec::new();
+    for c in s.chars() {
+        let num = c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e');
+        match out.last_mut() {
+            Some((k, t)) if *k == num => t.push(c),
+            _ => out.push((num, c.to_string())),
+        }
+    }
+    out
+}
+
+/// Whether two strings differ only in how numbers are written (libxml2's
+/// `%.15g` versus the shortest round-trip decimal), with equal values.
+fn same_modulo_number_format(ours: &str, theirs: &str) -> bool {
+    let (a, b) = (tokens(ours), tokens(theirs));
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|((ka, ta), (kb, tb))| {
+            ka == kb && (ta == tb || (*ka && ta.parse::<f64>().is_ok_and(|x| numbers_agree(x, tb))))
+        })
+}
+
+#[derive(Default)]
+struct Tally {
+    cases: usize,
+    agree: usize,
+    by_type: BTreeMap<&'static str, usize>,
+    deviations: BTreeMap<String, Vec<String>>,
+    stale_annotations: Vec<String>,
+    failures: Vec<String>,
+}
+
+struct Case {
+    expr: String,
+    annotation: Option<String>,
+    ours: Outcome,
+    first: usize,
+    queries: Vec<Query>,
+}
+
+enum Verdict {
+    Agree,
+    Deviation(&'static str, String),
+    Fail(String),
+}
+
+fn plan(expr: &str, ours: &Outcome, commands: &mut Vec<String>) -> Vec<Query> {
+    let mut q = Vec::new();
+    match ours {
+        Outcome::Error(_) | Outcome::Bool(_) => {
+            commands.push(format!("xpath {expr}"));
+            q.push(Query::Plain);
+        }
+        Outcome::Num(_) => {
+            commands.push(format!("xpath string({expr})"));
+            q.push(Query::NumberString);
+        }
+        Outcome::Str(s) => {
+            let cmd = if s.contains(['\n', '\r']) {
+                format!(
+                    "xpath normalize-space({expr}) = {} and string-length({expr}) = {}",
+                    literal(&normalize_space(s)),
+                    s.chars().count()
+                )
+            } else {
+                format!("xpath ({expr}) = {}", literal(s))
+            };
+            if cmd.len() > MAX_SHELL_ARG {
+                q.push(Query::Spawn);
+            } else {
+                commands.push(cmd);
+                q.push(Query::StringEq);
+            }
+        }
+        Outcome::Nodes(nodes) => {
+            commands.push(format!("xpath {expr}"));
+            q.push(Query::Plain);
+            commands.push(format!("xpath count({expr})"));
+            q.push(Query::Count);
+            let n = nodes.len();
+            for i in (1..=n).filter(|&i| i <= 5 || i + 5 > n) {
+                let tree = nodes[i - 1].tree;
+                let target = if tree {
+                    format!("({expr})[{i}]")
+                } else {
+                    format!("({expr})[{i}]/..")
+                };
+                let cmd = format!(
+                    "xpath count({target}/preceding::node()) + count({target}/ancestor::node())"
+                );
+                if cmd.len() <= MAX_SHELL_ARG {
+                    commands.push(cmd);
+                    q.push(Query::Probe { position: i, tree });
+                }
+            }
+        }
+    }
+    q
+}
+
+/// Node-sets are unordered (XPath 1.0 section 1): libxml2 does not always
+/// list them in document order, so listings are compared as multisets.
+/// Document order itself is checked by the positional probes `(E)[i]`.
+fn canonical(mut list: Vec<Listed>) -> Vec<Listed> {
+    list.sort();
+    list
+}
+
+fn compare_nodes(
+    mine: &[NodeInfo],
+    answers: &[(Query, Answer)],
+    expr: &str,
+    doc: &Path,
+    xmllint: &Path,
+) -> Verdict {
+    let mut theirs = None;
+    let mut count = None;
+    for (q, a) in answers {
+        match (q, a) {
+            (Query::Plain, Answer::Nodes(n)) => theirs = Some(n.clone()),
+            (Query::Count, Answer::Num(c)) => count = c.parse::<usize>().ok(),
+            (Query::Plain | Query::Count, a) => {
+                return Verdict::Fail(format!("libxml2 returns {a:?}"));
+            }
+            _ => {}
+        }
+    }
+    let Some(theirs) = theirs else {
+        return Verdict::Fail("no node listing from libxml2".into());
+    };
+    let listed: Vec<Listed> = mine
+        .iter()
+        .map(|n| (n.kind.to_string(), n.name.clone(), n.uri.clone()))
+        .collect();
+    let (ours_c, theirs_c) = (canonical(listed), canonical(theirs.clone()));
+    if ours_c != theirs_c {
+        let without_undeclarations: Vec<Listed> = theirs_c
+            .iter()
+            .filter(|(k, name, uri)| !(k == "namespace" && name.is_empty() && uri.is_empty()))
+            .cloned()
+            .collect();
+        if without_undeclarations == ours_c {
+            return Verdict::Deviation(
+                "xmlns-undeclaration",
+                format!("{} extra nodes", theirs_c.len() - ours_c.len()),
+            );
+        }
+        if count == Some(mine.len()) && theirs.len() != mine.len() {
+            return Verdict::Deviation(
+                "libxml2-inconsistent",
+                format!(
+                    "listing has {} nodes, its count() {}",
+                    theirs.len(),
+                    mine.len()
+                ),
+            );
+        }
+        return Verdict::Fail(format!("ours    {ours_c:?}\n      libxml2 {theirs_c:?}"));
+    }
+    if count != Some(mine.len()) {
+        return Verdict::Fail(format!(
+            "libxml2 count() is {count:?}, we have {}",
+            mine.len()
+        ));
+    }
+    for (q, a) in answers {
+        if let (Query::Probe { position, tree }, a) = (q, a) {
+            let n = &mine[position - 1];
+            let expected = f64::from(n.index);
+            let agrees = |t: &str| t.trim().parse::<f64>().ok() == Some(expected);
+            if !matches!(a, Answer::Num(t) if agrees(t)) {
+                let target = if *tree {
+                    format!("({expr})[{position}]")
+                } else {
+                    format!("({expr})[{position}]/..")
+                };
+                let probe =
+                    format!("count({target}/preceding::node()) + count({target}/ancestor::node())");
+                if xpath_spawn(xmllint, doc, &probe).is_some_and(|t| agrees(&t)) {
+                    return Verdict::Deviation(
+                        "libxml2-inconsistent",
+                        format!(
+                            "node {position}: the shell says {a:?}, xmllint --xpath agrees with us"
+                        ),
+                    );
+                }
+                if mine.iter().any(|n| n.kind == "namespace") {
+                    return Verdict::Deviation(
+                        "namespace-node-order",
+                        format!(
+                            "node {position}: our document position {}, libxml2 {a:?}",
+                            n.index
+                        ),
+                    );
+                }
+                let what = if *tree {
+                    "node"
+                } else {
+                    "owner element of node"
+                };
+                return Verdict::Fail(format!(
+                    "{what} {position}: our document position {}, libxml2 {a:?}",
+                    n.index
+                ));
+            }
+        }
+    }
+    Verdict::Agree
+}
+
+fn compare_string(s: &str, theirs: Option<String>) -> Verdict {
+    match theirs {
+        Some(t) if t == s => Verdict::Agree,
+        Some(t) if same_modulo_number_format(s, &t) => {
+            Verdict::Deviation("number-format", format!("ours {s:?}, libxml2 {t:?}"))
+        }
+        t => Verdict::Fail(format!("ours {s:?}, libxml2 {t:?}")),
+    }
+}
+
+fn judge(case: &Case, answers: Vec<(Query, Answer)>, doc: &Path, xmllint: &Path) -> Verdict {
+    let expr = &case.expr;
+    let first = answers.first().map(|(_, a)| a.clone());
+    match (&case.ours, first) {
+        (Outcome::Error(_), Some(Answer::Error)) => Verdict::Agree,
+        (Outcome::Error(e), a) => Verdict::Fail(format!("we reject ({e}), libxml2 returns {a:?}")),
+        (o, Some(Answer::Error)) => Verdict::Fail(format!("libxml2 rejects, we return {o:?}")),
+        (Outcome::Bool(b), Some(Answer::Bool(t))) if *b == t => Verdict::Agree,
+        (Outcome::Num(n), Some(Answer::Str(t))) if numbers_agree(*n, &t) => Verdict::Agree,
+        (Outcome::Num(n), Some(Answer::Str(t)))
+            if n.is_nan() && t.parse::<f64>().is_ok_and(f64::is_finite) =>
+        {
+            Verdict::Deviation("number-parsing", format!("ours NaN, libxml2 {t}"))
+        }
+        (Outcome::Str(_), Some(Answer::Bool(true))) => Verdict::Agree,
+        (Outcome::Str(s), Some(Answer::Bool(false))) => {
+            compare_string(s, xpath_spawn(xmllint, doc, expr))
+        }
+        (Outcome::Str(s), None) if matches!(case.queries[..], [Query::Spawn]) => {
+            compare_string(s, xpath_spawn(xmllint, doc, expr))
+        }
+        (Outcome::Nodes(n), Some(_)) => compare_nodes(n, &answers, expr, doc, xmllint),
+        (o, a) => Verdict::Fail(format!("ours {o:?}, libxml2 {a:?}")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Expression generator
+
+struct Rng(u64);
+
+/// Spreads a seed over 64 bits (and never returns 0, a fixed point of xorshift).
+fn splitmix(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) | 1
+}
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn pick<'v, T>(&mut self, v: &'v [T]) -> &'v T {
+        &v[self.below(v.len())]
+    }
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Expression generator
+//
+// Random, well-typed expressions over a document's vocabulary. Every function
+// takes `attr`: whether the context node may be an attribute or namespace
+// node; the `following` axis is not generated from such a context, where
+// libxml2 is known to deviate (see `KNOWN_DEVIATIONS`).
+
+struct Gen {
+    rng: Rng,
+    elements: Vec<String>,
+    attributes: Vec<String>,
+    strings: Vec<String>,
+    /// The namespace axis is not generated on documents with an `xmlns=""`
+    /// undeclaration, where libxml2 is known to deviate.
+    namespace_axis: bool,
+}
+
+/// Strings from which concatenation or translation easily builds what libxml2
+/// reads as a number and XPath does not (`-`, `100E`): kept out of the
+/// generator's vocabulary, see the `number-parsing` deviation.
+fn lenient(s: &str) -> bool {
+    s.starts_with(['-', '+', 'e', 'E'])
+}
+
+const AXES: [&str; 13] = [
+    "ancestor",
+    "ancestor-or-self",
+    "attribute",
+    "child",
+    "descendant",
+    "descendant-or-self",
+    "following",
+    "following-sibling",
+    "namespace",
+    "parent",
+    "preceding",
+    "preceding-sibling",
+    "self",
+];
+const NUMBERS: [&str; 12] = [
+    "0", "1", "2", "3", "5", "0.5", "1.5", "2.25", "10", "100", "-1", "0.1",
+];
+
+impl Gen {
+    fn new(text: &str, doc: &xpath::roxmltree::Document, seed: u64) -> Gen {
+        let mut elements = Vec::new();
+        let mut attributes = Vec::new();
+        let mut strings = vec![String::new(), "x".into(), " ".into()];
+        let prefix_for = |uri: Option<&str>| match uri {
+            None | Some("") => Some(None),
+            Some(u) => PREFIXES
+                .iter()
+                .find(|(_, v)| *v == u)
+                .map(|(p, _)| Some(*p)),
+        };
+        let qname = |uri: Option<&str>, local: &str| {
+            prefix_for(uri).map(|p| p.map_or_else(|| local.to_string(), |p| format!("{p}:{local}")))
+        };
+        let add = |list: &mut Vec<String>, s: String| {
+            if !list.contains(&s) {
+                list.push(s);
+            }
+        };
+        for n in doc.descendants() {
+            if n.is_element() {
+                if let Some(q) = qname(n.tag_name().namespace(), n.tag_name().name()) {
+                    add(&mut elements, q);
+                }
+                for a in n.attributes() {
+                    if let Some(q) = qname(a.namespace(), a.name()) {
+                        add(&mut attributes, q);
+                    }
+                    if a.value().len() < 20 && !a.value().contains('\'') && !lenient(a.value()) {
+                        add(&mut strings, a.value().to_string());
+                    }
+                }
+            } else if let Some(t) = n.text() {
+                let t = t.trim();
+                if !t.is_empty() && t.len() < 20 && !t.contains(['\n', '\r', '\'']) && !lenient(t) {
+                    add(&mut strings, t.to_string());
+                }
+            }
+        }
+        elements.push("nothing".into());
+        attributes.push("nothing".into());
+        Gen {
+            rng: Rng(splitmix(seed)),
+            elements,
+            attributes,
+            strings,
+            namespace_axis: !text.contains("xmlns=\"\""),
+        }
+    }
+
+    fn string_literal(&mut self) -> String {
+        format!("'{}'", self.rng.pick(&self.strings))
+    }
+
+    fn name_test(&mut self, axis: &str) -> String {
+        // Only named tests on the namespace axis: the relative order of one
+        // element's namespace nodes is implementation-defined, so positions
+        // among them may differ.
+        if axis == "namespace" {
+            return (*self.rng.pick(&["a", "b", "xml", "d"])).to_string();
+        }
+        match self.rng.below(10) {
+            0 => "*".into(),
+            1 => "node()".into(),
+            2 => "text()".into(),
+            3 => "comment()".into(),
+            4 => "processing-instruction()".into(),
+            _ if axis == "attribute" => self.rng.pick(&self.attributes).clone(),
+            _ => self.rng.pick(&self.elements).clone(),
+        }
+    }
+
+    /// One location step; returns it and whether it may select attribute or
+    /// namespace nodes.
+    fn step(&mut self, depth: usize, attr: bool) -> (String, bool) {
+        let (mut s, out) = match self.rng.below(12) {
+            0 => (".".to_string(), attr),
+            1 => ("..".to_string(), false),
+            2 => {
+                let t = if self.rng.chance(70) {
+                    self.rng.pick(&self.attributes).clone()
+                } else {
+                    "*".into()
+                };
+                (format!("@{t}"), true)
+            }
+            3..=6 => (self.name_test("child"), false),
+            _ => {
+                let axis = loop {
+                    let a = *self.rng.pick(&AXES);
+                    if (a != "following" || !attr) && (a != "namespace" || self.namespace_axis) {
+                        break a;
+                    }
+                };
+                let out = match axis {
+                    "attribute" | "namespace" => true,
+                    "self" | "descendant-or-self" | "ancestor-or-self" => attr,
+                    _ => false,
+                };
+                (format!("{axis}::{}", self.name_test(axis)), out)
+            }
+        };
+        if depth < 3 && self.rng.chance(35) && s != "." && s != ".." {
+            let p = self.predicate(depth + 1, out);
+            write!(s, "[{p}]").unwrap();
+        }
+        (s, out)
+    }
+
+    fn predicate(&mut self, depth: usize, attr: bool) -> String {
+        match self.rng.below(8) {
+            0 => (1 + self.rng.below(3)).to_string(),
+            1 => "last()".into(),
+            2 => format!(
+                "position() {} {}",
+                self.rng.pick(&["<", ">", "=", "!=", "<=", ">="]),
+                1 + self.rng.below(3)
+            ),
+            3 => self.number(depth, attr),
+            _ => self.boolean(depth, attr),
+        }
+    }
+
+    fn path(&mut self, depth: usize, attr: bool) -> (String, bool) {
+        let root = *self.rng.pick(&["/", "//", "", "", ""]);
+        let mut s = root.to_string();
+        let mut ctx = if root.is_empty() { attr } else { false };
+        for i in 0..=self.rng.below(3) {
+            if i > 0 {
+                s.push_str(self.rng.pick(&["/", "/", "//"]));
+            }
+            let (step, out) = self.step(depth, ctx);
+            s.push_str(&step);
+            ctx = out;
+        }
+        (s, ctx)
+    }
+
+    fn node_set(&mut self, depth: usize, attr: bool) -> (String, bool) {
+        if depth >= 3 {
+            return self.path(depth, attr);
+        }
+        let d = depth + 1;
+        match self.rng.below(10) {
+            0 => {
+                let (a, x) = self.path(d, attr);
+                let (b, y) = self.path(d, attr);
+                (format!("{a} | {b}"), x || y)
+            }
+            1 => {
+                let (inner, out) = self.node_set(d, attr);
+                let p = self.predicate(d, out);
+                (format!("({inner})[{p}]"), out)
+            }
+            2 => {
+                let (inner, out) = self.node_set(d, attr);
+                let (step, out) = self.step(d, out);
+                (format!("({inner})/{step}"), out)
+            }
+            _ => self.path(depth, attr),
+        }
+    }
+
+    fn number(&mut self, depth: usize, attr: bool) -> String {
+        if depth >= 3 {
+            return (*self.rng.pick(&NUMBERS)).to_string();
+        }
+        let d = depth + 1;
+        match self.rng.below(12) {
+            0 => format!("count({})", self.node_set(d, attr).0),
+            1 => format!("sum({})", self.node_set(d, attr).0),
+            2 => format!("string-length({})", self.string(d, attr)),
+            3 => format!("number({})", self.node_set(d, attr).0),
+            4 => format!(
+                "{}({})",
+                self.rng.pick(&["floor", "ceiling", "round"]),
+                self.number(d, attr)
+            ),
+            5 | 6 => format!(
+                "{} {} {}",
+                self.number(d, attr),
+                self.rng.pick(&["+", "-", "*", "div", "mod"]),
+                self.number(d, attr)
+            ),
+            7 => format!("-{}", self.number(d, attr)),
+            8 => format!("number({})", self.string(d, attr)),
+            _ => (*self.rng.pick(&NUMBERS)).to_string(),
+        }
+    }
+
+    fn string(&mut self, depth: usize, attr: bool) -> String {
+        if depth >= 3 {
+            return self.string_literal();
+        }
+        let d = depth + 1;
+        match self.rng.below(14) {
+            0 => format!("string({})", self.node_set(d, attr).0),
+            1 => format!(
+                "{}({})",
+                self.rng.pick(&["name", "local-name", "namespace-uri"]),
+                self.node_set(d, attr).0
+            ),
+            2 => format!("concat({}, {})", self.string(d, attr), self.string(d, attr)),
+            3 => format!(
+                "substring({}, {})",
+                self.string(d, attr),
+                self.number(d, attr)
+            ),
+            4 => format!(
+                "substring({}, {}, {})",
+                self.string(d, attr),
+                self.number(d, attr),
+                self.number(d, attr)
+            ),
+            5 => format!(
+                "substring-before({}, {})",
+                self.string(d, attr),
+                self.string(d, attr)
+            ),
+            6 => format!(
+                "substring-after({}, {})",
+                self.string(d, attr),
+                self.string(d, attr)
+            ),
+            7 => format!(
+                "translate({}, {}, {})",
+                self.string(d, attr),
+                self.string_literal(),
+                self.string_literal()
+            ),
+            8 => format!("normalize-space({})", self.string(d, attr)),
+            // No string(number): its formatting is a known libxml2 deviation
+            // that would leak into lengths and comparisons.
+            9 | 10 => format!("string({})", self.boolean(d, attr)),
+            _ => self.string_literal(),
+        }
+    }
+
+    fn any(&mut self, depth: usize, attr: bool) -> String {
+        match self.rng.below(4) {
+            0 => self.node_set(depth, attr).0,
+            1 => self.number(depth, attr),
+            2 => self.string(depth, attr),
+            _ => self.boolean(depth, attr),
+        }
+    }
+
+    fn boolean(&mut self, depth: usize, attr: bool) -> String {
+        if depth >= 3 {
+            return (*self.rng.pick(&["true()", "false()"])).to_string();
+        }
+        let d = depth + 1;
+        match self.rng.below(10) {
+            0..=3 => format!(
+                "{} {} {}",
+                self.any(d, attr),
+                self.rng.pick(&["=", "!=", "<", "<=", ">", ">="]),
+                self.any(d, attr)
+            ),
+            4 => format!(
+                "{} {} {}",
+                self.boolean(d, attr),
+                self.rng.pick(&["and", "or"]),
+                self.boolean(d, attr)
+            ),
+            5 => format!("not({})", self.any(d, attr)),
+            6 => format!(
+                "{}({}, {})",
+                self.rng.pick(&["contains", "starts-with"]),
+                self.string(d, attr),
+                self.string(d, attr)
+            ),
+            7 => format!("boolean({})", self.any(d, attr)),
+            8 => format!(
+                "lang({})",
+                self.rng.pick(&["'en'", "'fr'", "'de'", "'EN-us'"])
+            ),
+            _ => self.path(d, attr).0,
+        }
+    }
+
+    fn expression(&mut self) -> String {
+        loop {
+            let e = self.any(0, false);
+            if e.len() <= 150 {
+                return e;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+#[test]
+fn differential_against_libxml2() {
+    let Some(xmllint) = xmllint() else {
+        assert!(
+            std::env::var_os("XPATH_REQUIRE_XMLLINT").is_none(),
+            "xmllint not found and XPATH_REQUIRE_XMLLINT is set"
+        );
+        eprintln!("xmllint not found: differential tests skipped");
+        return;
+    };
+    let version = Command::new(&xmllint).arg("--version").output().unwrap();
+    let version = String::from_utf8_lossy(&version.stderr)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    let manual: Vec<(String, Option<String>)> =
+        std::fs::read_to_string(corpus.join("expressions.txt"))
+            .unwrap()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| match l.split_once("#!") {
+                Some((e, class)) => (e.trim().to_string(), Some(class.trim().to_string())),
+                None => (l.to_string(), None),
+            })
+            .collect();
+    for (_, class) in &manual {
+        if let Some(c) = class {
+            assert!(
+                KNOWN_DEVIATIONS.iter().any(|(k, _)| k == c),
+                "unknown deviation class {c}"
+            );
+        }
+    }
+    let mut docs: Vec<PathBuf> = std::fs::read_dir(&corpus)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "xml"))
+        .collect();
+    docs.sort();
+    let generated: usize = std::env::var("XPATH_DIFF_GENERATED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(400);
+    let seed: u64 = std::env::var("XPATH_DIFF_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20_261_217);
+    let ns: Namespaces = PREFIXES.into_iter().collect();
+
+    let mut tally = Tally::default();
+    for path in &docs {
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(path).unwrap();
+        let doc = Document::parse(&text).unwrap();
+        let mut g = Gen::new(&text, doc.as_roxmltree(), seed ^ text.len() as u64);
+        let mut exprs = manual.clone();
+        for _ in 0..generated {
+            exprs.push((g.expression(), None));
+        }
+
+        let mut commands = Vec::new();
+        let mut cases = Vec::new();
+        for (expr, annotation) in exprs {
+            let outcome = ours(&doc, &expr, &ns);
+            let first = commands.len();
+            let queries = plan(&expr, &outcome, &mut commands);
+            cases.push(Case {
+                expr,
+                annotation,
+                ours: outcome,
+                first,
+                queries,
+            });
+        }
+        let segments = run_shell(&xmllint, path, &commands);
+        for case in &cases {
+            let shell: Vec<Query> = case
+                .queries
+                .iter()
+                .filter(|q| !matches!(q, Query::Spawn))
+                .cloned()
+                .collect();
+            let answers: Vec<(Query, Answer)> = shell
+                .into_iter()
+                .zip(&segments[case.first..])
+                .map(|(q, seg)| (q, parse_answer(seg)))
+                .collect();
+            let kind = match &case.ours {
+                Outcome::Error(_) => "error",
+                Outcome::Bool(_) => "boolean",
+                Outcome::Num(_) => "number",
+                Outcome::Str(_) => "string",
+                Outcome::Nodes(_) => "node-set",
+            };
+            *tally.by_type.entry(kind).or_default() += 1;
+            tally.cases += 1;
+            let label = format!("[{file}] {}", case.expr);
+            match (judge(case, answers, path, &xmllint), &case.annotation) {
+                (Verdict::Agree, None) => tally.agree += 1,
+                (Verdict::Agree, Some(_)) => {
+                    tally.agree += 1;
+                    tally.stale_annotations.push(label);
+                }
+                (Verdict::Deviation(class, detail), _) => {
+                    tally
+                        .deviations
+                        .entry(class.to_string())
+                        .or_default()
+                        .push(format!("{label}: {detail}"));
+                }
+                (Verdict::Fail(msg), Some(class)) => {
+                    tally
+                        .deviations
+                        .entry(class.clone())
+                        .or_default()
+                        .push(format!("{label}: {msg}"));
+                }
+                (Verdict::Fail(msg), None) => tally.failures.push(format!("{label}\n      {msg}")),
+            }
+        }
+    }
+
+    println!("\nDifferential test against libxml2 ({version})");
+    println!(
+        "  {} documents x ({} hand-written + {generated} generated expressions) = {} cases",
+        docs.len(),
+        manual.len(),
+        tally.cases
+    );
+    println!("  result types: {:?}", tally.by_type);
+    println!("  identical results: {}", tally.agree);
+    for (class, items) in &tally.deviations {
+        let why = KNOWN_DEVIATIONS
+            .iter()
+            .find(|(c, _)| c == class)
+            .map_or("", |d| d.1);
+        println!(
+            "  known libxml2 deviation '{class}': {} cases\n      ({why})",
+            items.len()
+        );
+        for item in items.iter().take(2) {
+            println!("      e.g. {item}");
+        }
+    }
+    println!(
+        "  annotated deviations that did not occur (document-dependent): {}",
+        tally.stale_annotations.len()
+    );
+    println!("  unexplained differences: {}", tally.failures.len());
+    for f in tally.failures.iter().take(40) {
+        println!("    {f}");
+    }
+    assert!(
+        tally.failures.is_empty(),
+        "{} unexplained differences with libxml2",
+        tally.failures.len()
+    );
+}

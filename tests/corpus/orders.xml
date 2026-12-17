@@ -1,0 +1,22 @@
+<orders>
+  <order no="1" status="shipped" xml:lang="en-GB">
+    <line sku="A" qty="2" price="10.00"/>
+    <line sku="B" qty="1" price="0.10"/>
+    <line sku="C" qty="3" price="0.20"/>
+    <total>20.80</total>
+    <customer type="vip">Alice</customer>
+  </order>
+  <order no="2" status="pending" xml:lang="de">
+    <line sku="A" qty="10" price="10"/>
+    <total>100</total>
+    <customer>Bruno</customer>
+    <comment>  please   hurry  </comment>
+  </order>
+  <order no="3" status="cancelled">
+    <line sku="D" qty="0" price="-5"/>
+    <line sku="E" qty="NaN" price="1000.5"/>
+    <total>-0</total>
+    <customer type="">Chen</customer>
+  </order>
+  <summary count="3" max="100" min="-0" avg="40.266666666666666"/>
+</orders>

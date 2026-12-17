@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- product catalog -->
+<catalog id="c0" version="2.1">
+  <?render mode="full"?>
+  <book id="b1" lang="en" price="29.95" stock="12">
+    <title>XPath Essentials</title>
+    <author>Ann Smith</author>
+    <author>Bob Jones</author>
+    <year>2001</year>
+    <tags><tag>xml</tag><tag>query</tag></tags>
+  </book>
+  <book id="b2" lang="fr" price="15" stock="0">
+    <title>Le guide &amp; la carte</title>
+    <author>Céline Dupont</author>
+    <year>1999</year>
+    <!-- out of print -->
+    <tags/>
+  </book>
+  <book id="b3" lang="en" price="  7.50 " stock="-3">
+    <title>Numbers   and
+      Whitespace</title>
+    <author/>
+    <year>n/a</year>
+    <tags><tag>numbers</tag><tag>xml</tag><tag>edge</tag></tags>
+  </book>
+  <magazine id="m1" price="4.5"><title>Monthly</title><issue>12</issue><issue>13</issue></magazine>
+  <note>Mixed <b>bold</b> and <i>italic <b>nested</b></i> text.</note>
+  <?eof?>
+</catalog>

@@ -333,7 +333,7 @@ fn test_tree(test: &NodeTest, n: Node<'_, '_>) -> bool {
             }
             let name = n.tag_name();
             local.as_deref().is_none_or(|l| name.name() == l)
-                && (*any_ns || name.namespace() == ns.as_deref())
+                && (*any_ns || non_empty(name.namespace()) == ns.as_deref())
         }
     }
 }
@@ -939,7 +939,7 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
                 if is_tree && tree.is_element() {
                     for (i, a) in tree.attributes().enumerate() {
                         self.tick()?;
-                        if test_other(test, a.namespace(), a.name(), true) {
+                        if test_other(test, non_empty(a.namespace()), a.name(), true) {
                             #[allow(clippy::cast_possible_truncation)]
                             out.push(XPathNode::attribute_of(tree, i as u32));
                         }
@@ -966,4 +966,10 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
         }
         Ok(())
     }
+}
+
+/// roxmltree reports the null namespace of an element under `xmlns=""` as
+/// `Some("")`; XPath has a single null namespace.
+fn non_empty(uri: Option<&str>) -> Option<&str> {
+    uri.filter(|u| !u.is_empty())
 }

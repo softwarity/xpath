@@ -1,0 +1,9 @@
+<root xmlns="urn:default" xmlns:a="urn:a" xmlns:b="urn:b">
+  <item a:code="X1" code="plain">one</item>
+  <a:item b:flag="yes">two</a:item>
+  <b:group>
+    <item>three</item>
+    <c:item xmlns:c="urn:a">four</c:item>
+  </b:group>
+  <a:empty/>
+</root>

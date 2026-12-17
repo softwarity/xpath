@@ -66,7 +66,7 @@ fn contexts_from_every_node_kind() {
     assert_eq!(compile("count(//b)").number(raw.root()).unwrap(), 1.0);
     let a = d.root_element().first_child().unwrap();
     assert_eq!(compile("name()").string(a).unwrap(), "a");
-    assert_eq!(compile("name()").string(&a).unwrap(), "a");
+    assert_eq!(compile("name()").string(a).unwrap(), "a");
     assert_eq!(compile("string(b)").string(Context::new(a)).unwrap(), "t");
     assert_eq!(
         compile("/r/a/b").string(a).unwrap(),
@@ -271,6 +271,7 @@ fn document_limits_and_dtd() {
 }
 
 #[test]
+#[allow(clippy::items_after_statements)]
 fn node_accessors() {
     let d = doc(r#"<p:r xmlns:p="urn:p" a="1"><!--c--><?t v?>text</p:r>"#);
     let all = compile("/ | //node() | //@* | /*/namespace::*")
@@ -315,5 +316,15 @@ fn error_display() {
         e.to_string(),
         "expected an expression, found end of expression at byte 3"
     );
-    assert!(!e.message().is_empty());
+    assert_ne!(e.message(), "");
+}
+
+#[test]
+fn namespace_undeclaration_is_the_null_namespace() {
+    let d = doc(r#"<r xmlns="urn:d"><u xmlns=""><i a="1"/></u></r>"#);
+    assert_eq!(sel(&d, "//u/i"), ["i"]);
+    assert_eq!(sel(&d, "//i/@a"), ["@a"]);
+    assert_eq!(s(&d, "namespace-uri(//u)"), "");
+    assert_eq!(s(&d, "name(//u)"), "u");
+    assert_eq!(sel(&d, "//u/namespace::*"), ["ns:xml"]);
 }

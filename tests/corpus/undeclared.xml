@@ -1,0 +1,5 @@
+<root xmlns="urn:default" xmlns:a="urn:a">
+  <item>one</item>
+  <reset xmlns="" xmlns:a="urn:other"><item a:code="Z">two</item><a:item/></reset>
+  <back xmlns="urn:default"><item>three</item></back>
+</root>
