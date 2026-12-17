@@ -80,17 +80,29 @@ impl<'a, 'input> XPathNode<'a, 'input> {
         }
     }
 
-    pub(crate) fn attribute_of(element: Node<'a, 'input>, index: u32) -> Self {
+    /// Attribute `index` of `element` (roxmltree caps attributes per element
+    /// far below `u32::MAX`).
+    pub(crate) fn attribute_of(element: Node<'a, 'input>, index: usize) -> Self {
         XPathNode {
             node: element,
-            kind: Kind::Attribute(index),
+            kind: Kind::Attribute(u32::try_from(index).unwrap_or(u32::MAX)),
         }
     }
 
-    pub(crate) fn namespace_of(element: Node<'a, 'input>, index: u32) -> Self {
+    /// The namespace node of `element` for the implicit `xml` binding.
+    pub(crate) fn xml_namespace_of(element: Node<'a, 'input>) -> Self {
         XPathNode {
             node: element,
-            kind: Kind::Namespace(index),
+            kind: Kind::Namespace(0),
+        }
+    }
+
+    /// The namespace node of `element` for entry `index` of
+    /// `roxmltree::Node::namespaces`.
+    pub(crate) fn namespace_entry_of(element: Node<'a, 'input>, index: usize) -> Self {
+        XPathNode {
+            node: element,
+            kind: Kind::Namespace(u32::try_from(index).map_or(u32::MAX, |i| i.saturating_add(1))),
         }
     }
 
@@ -210,7 +222,7 @@ impl<'a, 'input> XPathNode<'a, 'input> {
         match self.kind {
             Kind::Attribute(_) => Cow::Borrowed(self.attribute().map_or("", |a| a.value())),
             Kind::Namespace(_) => Cow::Borrowed(self.namespace().map_or("", |n| n.1)),
-            Kind::Tree => tree_string_value(self.node, &mut || true),
+            Kind::Tree => tree_string_value(self.node, &mut |_| true),
         }
     }
 
@@ -273,10 +285,10 @@ impl<'a, 'input> XPathNode<'a, 'input> {
         let written = match self.kind {
             Kind::Attribute(_) => self
                 .attribute()
-                .map(|a| &element.document().input_text()[a.range_qname()]),
+                .and_then(|a| element.document().input_text().get(a.range_qname())),
             Kind::Tree => {
-                let text = &element.document().input_text()[element.range()];
-                text.strip_prefix('<').map(|t| {
+                let text = element.document().input_text().get(element.range());
+                text.and_then(|t| t.strip_prefix('<')).map(|t| {
                     let end = t
                         .find(|c: char| crate::lexer::is_xml_space(c) || c == '>' || c == '/')
                         .unwrap_or(t.len());
@@ -336,20 +348,28 @@ impl<'a, 'input> XPathNode<'a, 'input> {
 }
 
 /// String-value of a root or element (concatenated text descendants) or of
-/// another tree node. `tick` is called per visited node and may veto the walk.
+/// another tree node. `tick` is called once per visited node with the number
+/// of bytes that visit copies (0 while the value can still be borrowed from
+/// a single text node), and may stop the walk by returning `false`.
 pub(crate) fn tree_string_value<'a>(
     node: Node<'a, '_>,
-    tick: &mut dyn FnMut() -> bool,
+    tick: &mut dyn FnMut(usize) -> bool,
 ) -> Cow<'a, str> {
     match node.node_type() {
         roxmltree::NodeType::Root | roxmltree::NodeType::Element => {
             let mut first: Option<&'a str> = None;
             let mut owned: Option<String> = None;
             for d in node.descendants() {
-                if !tick() {
+                let text = d.is_text().then(|| d.text()).flatten();
+                let copied = match (text, &owned, first) {
+                    (None, _, _) | (Some(_), None, None) => 0,
+                    (Some(t), Some(_), _) => t.len(),
+                    (Some(t), None, Some(f)) => f.len() + t.len(),
+                };
+                if !tick(copied) {
                     break;
                 }
-                if let Some(t) = d.is_text().then(|| d.text()).flatten() {
+                if let Some(t) = text {
                     match (&mut owned, first) {
                         (Some(s), _) => s.push_str(t),
                         (None, Some(f)) => {

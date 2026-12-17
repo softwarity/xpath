@@ -1,14 +1,13 @@
-//! The XPath 1.0 core function library (section 4).
+//! The XPath 1.0 core function library (section 4). Every function charges
+//! the strings it reads or produces to the step budget.
+
+use std::collections::HashMap;
 
 use crate::ast::{Expr, Func};
-use crate::error::Error;
-use crate::eval::{Ctx, Eval, Str, Val};
+use crate::eval::{Ctx, Eval, R, Str, Val};
 use crate::lexer::is_xml_space;
 use crate::namespaces::XML_NAMESPACE;
 use crate::node::{NodeType, XPathNode};
-use crate::value::string_to_number;
-
-type R<T> = Result<T, Error>;
 
 /// `round()`: the closest integer, ties towards positive infinity, keeping
 /// negative zero for arguments in [-0.5, -0].
@@ -25,23 +24,32 @@ pub(crate) fn round(x: f64) -> f64 {
     }
 }
 
-/// `substring()`: the characters at positions `p` (counted from 1) with
-/// `round(start) <= p < round(start) + round(len)`, with IEEE comparisons so
-/// that NaN and infinities behave as the Recommendation's examples require.
-pub(crate) fn substring(s: &str, start: f64, len: Option<f64>) -> String {
+/// Byte range of `substring()`: the characters at positions `p` (counted
+/// from 1) with `round(start) <= p < round(start) + round(len)`, compared as
+/// IEEE doubles so that NaN and infinities behave as the Recommendation's
+/// examples require.
+pub(crate) fn substring_range(s: &str, start: f64, len: Option<f64>) -> std::ops::Range<usize> {
     let first = round(start);
     let end = len.map_or(f64::INFINITY, |l| first + round(l));
-    let mut out = String::new();
+    let mut from = None;
+    let mut to = s.len();
     let mut p = 1.0;
-    for c in s.chars() {
-        if p >= first && p < end {
-            out.push(c);
-        } else if p >= end {
+    for (i, _) in s.char_indices() {
+        let inside = p >= first && p < end;
+        match (inside, from) {
+            (true, None) => from = Some(i),
+            (false, Some(_)) => {
+                to = i;
+                break;
+            }
+            _ => {}
+        }
+        if from.is_none() && p >= end {
             break;
         }
         p += 1.0;
     }
-    out
+    from.map_or(0..0, |f| f..to)
 }
 
 pub(crate) fn normalize_space(s: &str) -> String {
@@ -55,14 +63,18 @@ pub(crate) fn normalize_space(s: &str) -> String {
     out
 }
 
+/// `translate()` in one pass over each string: the first occurrence of a
+/// character in `from` decides its replacement, or its removal when `to` is
+/// shorter.
 pub(crate) fn translate(s: &str, from: &str, to: &str) -> String {
-    let from: Vec<char> = from.chars().collect();
-    let to: Vec<char> = to.chars().collect();
+    let mut map: HashMap<char, Option<char>> = HashMap::new();
+    let mut replacements = to.chars();
+    for f in from.chars() {
+        let r = replacements.next();
+        map.entry(f).or_insert(r);
+    }
     s.chars()
-        .filter_map(|c| match from.iter().position(|&f| f == c) {
-            Some(i) => to.get(i).copied(),
-            None => Some(c),
-        })
+        .filter_map(|c| map.get(&c).copied().unwrap_or(Some(c)))
         .collect()
 }
 
@@ -78,10 +90,18 @@ fn lang_matches(tag: &str, wanted: &str) -> bool {
     matches!(t.next(), None | Some('-'))
 }
 
+#[allow(clippy::cast_precision_loss)]
+fn count(n: usize) -> f64 {
+    n as f64
+}
+
 impl<'a, 'input> Eval<'_, 'a, 'input> {
+    /// A string argument, charged for its length (functions read it whole).
     fn arg_str(&mut self, e: &Expr, c: Ctx<'a, 'input>) -> R<Str<'a>> {
         let v = self.eval(e, c)?;
-        self.string_of(v)
+        let s = self.string_of(v)?;
+        self.charge_bytes(s.len())?;
+        Ok(s)
     }
 
     fn arg_num(&mut self, e: &Expr, c: Ctx<'a, 'input>) -> R<f64> {
@@ -91,9 +111,12 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
 
     /// The string argument, or the context node's string-value if absent.
     fn arg_str_or_context(&mut self, args: &[Expr], c: Ctx<'a, 'input>) -> R<Str<'a>> {
-        match args.first() {
-            Some(e) => self.arg_str(e, c),
-            None => self.string_value(c.node),
+        if let Some(e) = args.first() {
+            self.arg_str(e, c)
+        } else {
+            let s = self.string_value(c.node)?;
+            self.charge_bytes(s.len())?;
+            Ok(s)
         }
     }
 
@@ -104,18 +127,21 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         arg_pos: &[usize],
         c: Ctx<'a, 'input>,
     ) -> R<Option<XPathNode<'a, 'input>>> {
-        match args.first() {
-            Some(e) => {
+        match (args.first(), arg_pos.first()) {
+            (Some(e), Some(&pos)) => {
                 let v = self.eval(e, c)?;
-                Ok(Self::node_set(v, arg_pos[0], "the argument")?
-                    .first()
-                    .copied())
+                Ok(Self::node_set(v, pos, "the argument")?.first().copied())
             }
-            None => Ok(Some(c.node)),
+            _ => Ok(Some(c.node)),
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// A string produced by a function, charged for its length.
+    fn produced(&mut self, s: String) -> R<Val<'a, 'input>> {
+        self.charge_bytes(s.len())?;
+        Ok(Val::Str(Str::Owned(s)))
+    }
+
     pub(crate) fn call(
         &mut self,
         func: Func,
@@ -123,65 +149,98 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         arg_pos: &[usize],
         c: Ctx<'a, 'input>,
     ) -> R<Val<'a, 'input>> {
-        #[allow(clippy::cast_precision_loss)]
+        match func {
+            Func::Last | Func::Position | Func::Count | Func::Id => {
+                self.node_set_function(func, args, arg_pos, c)
+            }
+            Func::LocalName | Func::NamespaceUri | Func::Name => {
+                let node = self.arg_first_node(args, arg_pos, c)?;
+                Ok(Val::Str(node.map_or(Str::Borrowed(""), |n| match func {
+                    Func::LocalName => Str::Borrowed(n.local_name()),
+                    Func::NamespaceUri => Str::Borrowed(n.namespace_uri()),
+                    _ => n.name().into(),
+                })))
+            }
+            Func::Boolean => self.truth(&args[0], c).map(Val::Bool),
+            Func::Not => self.truth(&args[0], c).map(|b| Val::Bool(!b)),
+            Func::True => Ok(Val::Bool(true)),
+            Func::False => Ok(Val::Bool(false)),
+            Func::Lang => self.lang(&args[0], c),
+            Func::Number | Func::Sum | Func::Floor | Func::Ceiling | Func::Round => {
+                self.number_function(func, args, arg_pos, c)
+            }
+            Func::String
+            | Func::Concat
+            | Func::StartsWith
+            | Func::Contains
+            | Func::SubstringBefore
+            | Func::SubstringAfter
+            | Func::Substring
+            | Func::StringLength
+            | Func::NormalizeSpace
+            | Func::Translate => self.string_function(func, args, c),
+        }
+    }
+
+    fn node_set_function(
+        &mut self,
+        func: Func,
+        args: &[Expr],
+        arg_pos: &[usize],
+        c: Ctx<'a, 'input>,
+    ) -> R<Val<'a, 'input>> {
         Ok(match func {
-            Func::Last => Val::Num(c.size as f64),
-            Func::Position => Val::Num(c.pos as f64),
+            Func::Last => Val::Num(count(c.size)),
+            Func::Position => Val::Num(count(c.pos)),
             Func::Count => {
                 let v = self.eval(&args[0], c)?;
-                Val::Num(Self::node_set(v, arg_pos[0], "the argument of count()")?.len() as f64)
+                Val::Num(count(
+                    Self::node_set(v, arg_pos[0], "the argument of count()")?.len(),
+                ))
             }
-            Func::Id => {
-                // Without a DTD (and roxmltree exposes no attribute types even
-                // with one) no attribute is of type ID, so id() selects nothing.
-                // The argument is still evaluated, for its errors.
+            _ => {
+                // id(): without a DTD (and roxmltree exposes no attribute
+                // types even with one) no attribute is of type ID, so it
+                // selects nothing. The argument is still evaluated, for its
+                // errors.
                 self.eval(&args[0], c)?;
                 Val::Nodes(Vec::new())
             }
-            Func::LocalName => Val::Str(
-                self.arg_first_node(args, arg_pos, c)?
-                    .map_or(Str::Borrowed(""), |n| Str::Borrowed(n.local_name())),
-            ),
-            Func::NamespaceUri => Val::Str(
-                self.arg_first_node(args, arg_pos, c)?
-                    .map_or(Str::Borrowed(""), |n| Str::Borrowed(n.namespace_uri())),
-            ),
-            Func::Name => Val::Str(
-                self.arg_first_node(args, arg_pos, c)?
-                    .map_or(Str::Borrowed(""), |n| n.name().into()),
-            ),
-            Func::String => Val::Str(self.arg_str_or_context(args, c)?),
+        })
+    }
+
+    fn string_function(
+        &mut self,
+        func: Func,
+        args: &[Expr],
+        c: Ctx<'a, 'input>,
+    ) -> R<Val<'a, 'input>> {
+        match func {
+            Func::String => self.arg_str_or_context(args, c).map(Val::Str),
             Func::Concat => {
                 let mut out = String::new();
                 for a in args {
                     out.push_str(&self.arg_str(a, c)?);
                 }
-                Val::Str(Str::Owned(out))
+                Ok(Val::Str(Str::Owned(out)))
             }
-            Func::StartsWith => {
+            Func::StartsWith | Func::Contains => {
                 let s = self.arg_str(&args[0], c)?;
                 let p = self.arg_str(&args[1], c)?;
-                Val::Bool(s.starts_with(&*p))
+                Ok(Val::Bool(if func == Func::StartsWith {
+                    s.starts_with(&*p)
+                } else {
+                    s.contains(&*p)
+                }))
             }
-            Func::Contains => {
+            Func::SubstringBefore | Func::SubstringAfter => {
                 let s = self.arg_str(&args[0], c)?;
                 let p = self.arg_str(&args[1], c)?;
-                Val::Bool(s.contains(&*p))
-            }
-            Func::SubstringBefore => {
-                let s = self.arg_str(&args[0], c)?;
-                let p = self.arg_str(&args[1], c)?;
-                Val::Str(Str::Owned(
-                    s.find(&*p).map_or_else(String::new, |i| s[..i].to_string()),
-                ))
-            }
-            Func::SubstringAfter => {
-                let s = self.arg_str(&args[0], c)?;
-                let p = self.arg_str(&args[1], c)?;
-                Val::Str(Str::Owned(
-                    s.find(&*p)
-                        .map_or_else(String::new, |i| s[i + p.len()..].to_string()),
-                ))
+                Ok(Val::Str(match s.find(&*p) {
+                    Some(i) if func == Func::SubstringBefore => s.slice(0..i),
+                    Some(i) => s.slice(i + p.len()..s.len()),
+                    None => Str::Borrowed(""),
+                }))
             }
             Func::Substring => {
                 let s = self.arg_str(&args[0], c)?;
@@ -190,56 +249,75 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                     Some(e) => Some(self.arg_num(e, c)?),
                     None => None,
                 };
-                Val::Str(Str::Owned(substring(&s, start, len)))
+                Ok(Val::Str(s.slice(substring_range(&s, start, len))))
             }
             Func::StringLength => {
-                Val::Num(self.arg_str_or_context(args, c)?.chars().count() as f64)
+                let s = self.arg_str_or_context(args, c)?;
+                Ok(Val::Num(count(s.chars().count())))
             }
-            Func::NormalizeSpace => Val::Str(Str::Owned(normalize_space(
-                &self.arg_str_or_context(args, c)?,
-            ))),
-            Func::Translate => {
+            Func::NormalizeSpace => {
+                let s = self.arg_str_or_context(args, c)?;
+                self.produced(normalize_space(&s))
+            }
+            _ => {
+                // translate(), the last string function.
                 let s = self.arg_str(&args[0], c)?;
                 let from = self.arg_str(&args[1], c)?;
                 let to = self.arg_str(&args[2], c)?;
-                Val::Str(Str::Owned(translate(&s, &from, &to)))
+                self.produced(translate(&s, &from, &to))
             }
-            Func::Boolean => Val::Bool(Self::boolean_of(&self.eval(&args[0], c)?)),
-            Func::Not => Val::Bool(!Self::boolean_of(&self.eval(&args[0], c)?)),
-            Func::True => Val::Bool(true),
-            Func::False => Val::Bool(false),
-            Func::Lang => {
-                let wanted = self.arg_str(&args[0], c)?;
-                let mut n = if c.node.node_type() == NodeType::Element || !c.node.is_tree() {
-                    Some(c.node.tree_node())
+        }
+    }
+
+    fn number_function(
+        &mut self,
+        func: Func,
+        args: &[Expr],
+        arg_pos: &[usize],
+        c: Ctx<'a, 'input>,
+    ) -> R<Val<'a, 'input>> {
+        let x = match func {
+            Func::Number => {
+                if let Some(e) = args.first() {
+                    self.arg_num(e, c)?
                 } else {
-                    c.node.tree_node().parent()
-                };
-                let mut found = None;
-                while let Some(e) = n {
-                    if let Some(l) = e.attribute((XML_NAMESPACE, "lang")) {
-                        found = Some(l);
-                        break;
-                    }
-                    n = e.parent();
+                    let s = self.string_value(c.node)?;
+                    self.parse_number(&s)?
                 }
-                Val::Bool(found.is_some_and(|tag| lang_matches(tag, &wanted)))
             }
-            Func::Number => match args.first() {
-                Some(e) => Val::Num(self.arg_num(e, c)?),
-                None => Val::Num(string_to_number(&self.string_value(c.node)?)),
-            },
             Func::Sum => {
                 let v = self.eval(&args[0], c)?;
                 let mut total = 0.0;
                 for n in Self::node_set(v, arg_pos[0], "the argument of sum()")? {
-                    total += string_to_number(&self.string_value(n)?);
+                    let s = self.string_value(n)?;
+                    total += self.parse_number(&s)?;
                 }
-                Val::Num(total)
+                total
             }
-            Func::Floor => Val::Num(self.arg_num(&args[0], c)?.floor()),
-            Func::Ceiling => Val::Num(self.arg_num(&args[0], c)?.ceil()),
-            Func::Round => Val::Num(round(self.arg_num(&args[0], c)?)),
-        })
+            Func::Floor => self.arg_num(&args[0], c)?.floor(),
+            Func::Ceiling => self.arg_num(&args[0], c)?.ceil(),
+            _ => round(self.arg_num(&args[0], c)?),
+        };
+        Ok(Val::Num(x))
+    }
+
+    /// `lang()`: the `xml:lang` of the context node or of its nearest
+    /// ancestor (the owner element for an attribute or namespace node).
+    fn lang(&mut self, arg: &Expr, c: Ctx<'a, 'input>) -> R<Val<'a, 'input>> {
+        let wanted = self.arg_str(arg, c)?;
+        let mut n = if c.node.node_type() == NodeType::Element || !c.node.is_tree() {
+            Some(c.node.tree_node())
+        } else {
+            c.node.tree_node().parent()
+        };
+        while let Some(e) = n {
+            self.tick()?;
+            if let Some(tag) = e.attribute((XML_NAMESPACE, "lang")) {
+                self.charge_bytes(tag.len())?;
+                return Ok(Val::Bool(lang_matches(tag, &wanted)));
+            }
+            n = e.parent();
+        }
+        Ok(Val::Bool(false))
     }
 }

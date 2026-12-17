@@ -54,7 +54,9 @@ impl<'a, 'input> Value<'a, 'input> {
     /// ```
     pub fn to_number(&self) -> f64 {
         match self {
-            Value::Nodes(_) => string_to_number(&self.to_xpath_string()),
+            Value::Nodes(n) => n
+                .first()
+                .map_or(f64::NAN, |first| string_to_number(&first.string_value())),
             Value::String(s) => string_to_number(s),
             Value::Number(n) => *n,
             Value::Boolean(b) => f64::from(u8::from(*b)),
@@ -215,7 +217,21 @@ impl<'a, 'input> Variables<'a, 'input> {
         self
     }
 
-    /// The value bound to the unprefixed variable `$name`.
+    /// Builder form of [`set`](Self::set).
+    ///
+    /// ```
+    /// # use xpath::Variables;
+    /// let vars = Variables::new().with("a", 1.0).with("b", "x");
+    /// assert!(vars.get("b").is_some());
+    /// ```
+    #[must_use]
+    pub fn with(mut self, name: &str, value: impl Into<Value<'a, 'input>>) -> Self {
+        self.set(name, value);
+        self
+    }
+
+    /// The value bound to the variable `$name`; a variable in a namespace
+    /// is named `{uri}local`.
     ///
     /// ```
     /// # use xpath::Variables;
@@ -223,10 +239,6 @@ impl<'a, 'input> Variables<'a, 'input> {
     /// ```
     pub fn get(&self, name: &str) -> Option<&Value<'a, 'input>> {
         self.map.get(name)
-    }
-
-    pub(crate) fn get_expanded(&self, clark: &str) -> Option<&Value<'a, 'input>> {
-        self.map.get(clark)
     }
 }
 

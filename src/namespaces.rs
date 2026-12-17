@@ -16,8 +16,10 @@ pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 /// XPath 1.0 takes namespace declarations from the evaluation context, not
 /// from the document: a name test `p:item` matches elements whose namespace
 /// URI is the one bound to `p` here, whatever prefix the document uses.
-/// Unprefixed names always mean the null namespace. The `xml` prefix is
-/// always bound to [`XML_NAMESPACE`].
+/// Unprefixed names always mean the null namespace, so there is no default
+/// namespace to bind. The `xml` prefix is always bound to [`XML_NAMESPACE`]:
+/// as in XML, it cannot be rebound, and the empty prefix and `xmlns` cannot
+/// be bound at all.
 ///
 /// ```
 /// use xpath::{Document, Namespaces, XPath};
@@ -45,6 +47,15 @@ impl Namespaces {
     }
 
     /// Binds `prefix` to `uri`, returning the URI it was bound to before.
+    /// Binding `xml` to another URI than [`XML_NAMESPACE`], or binding the
+    /// empty prefix or `xmlns`, is ignored (and returns `None`).
+    ///
+    /// ```
+    /// # use xpath::{Namespaces, XML_NAMESPACE};
+    /// let ns = Namespaces::new().with("xml", "urn:other").with("", "urn:default");
+    /// assert_eq!(ns.get("xml"), Some(XML_NAMESPACE));
+    /// assert_eq!(ns.get(""), None);
+    /// ```
     ///
     /// ```
     /// # use xpath::Namespaces;
@@ -53,7 +64,16 @@ impl Namespaces {
     /// assert_eq!(ns.insert("a", "urn:b"), Some("urn:a".to_string()));
     /// ```
     pub fn insert(&mut self, prefix: impl Into<String>, uri: impl Into<String>) -> Option<String> {
-        self.map.insert(prefix.into(), uri.into())
+        let (prefix, uri) = (prefix.into(), uri.into());
+        let reserved = match prefix.as_str() {
+            "" | "xmlns" => true,
+            "xml" => uri != XML_NAMESPACE,
+            _ => false,
+        };
+        if reserved {
+            return None;
+        }
+        self.map.insert(prefix, uri)
     }
 
     /// Builder form of [`insert`](Self::insert).
@@ -86,11 +106,10 @@ impl Namespaces {
 
 impl<P: Into<String>, U: Into<String>> FromIterator<(P, U)> for Namespaces {
     fn from_iter<I: IntoIterator<Item = (P, U)>>(iter: I) -> Self {
-        Namespaces {
-            map: iter
-                .into_iter()
-                .map(|(p, u)| (p.into(), u.into()))
-                .collect(),
+        let mut ns = Namespaces::new();
+        for (p, u) in iter {
+            ns.insert(p, u);
         }
+        ns
     }
 }

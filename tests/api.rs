@@ -66,7 +66,8 @@ fn contexts_from_every_node_kind() {
     assert_eq!(compile("count(//b)").number(raw.root()).unwrap(), 1.0);
     let a = d.root_element().first_child().unwrap();
     assert_eq!(compile("name()").string(a).unwrap(), "a");
-    assert_eq!(compile("name()").string(a).unwrap(), "a");
+    let by_ref: &roxmltree::Node = &a;
+    assert_eq!(compile("name()").string(by_ref).unwrap(), "a");
     assert_eq!(compile("string(b)").string(Context::new(a)).unwrap(), "t");
     assert_eq!(
         compile("/r/a/b").string(a).unwrap(),
@@ -208,45 +209,55 @@ fn step_limit() {
 
 #[test]
 fn document_limits_and_dtd() {
-    let mut small = ParseOptions::default();
-    small.max_size = 10;
-    assert!(matches!(
-        Document::parse_with("<a>0123456789</a>", &small),
-        Err(DocumentError::TooLarge {
-            size: 17,
-            limit: 10
-        })
-    ));
+    use roxmltree::Error as XmlError;
+    let small = ParseOptions::default().with_max_size(17);
+    assert!(Document::parse_with("<a>0123456789</a>", &small).is_ok());
+    assert_eq!(
+        Document::parse_with("<a>01234567890</a>", &small).unwrap_err(),
+        DocumentError::TooLarge {
+            size: 18,
+            limit: 17
+        }
+    );
 
-    let deep = format!("{}{}", "<a>".repeat(300), "</a>".repeat(300));
-    assert!(matches!(
-        Document::parse(&deep),
-        Err(DocumentError::TooDeep { limit: 256 })
-    ));
-    let mut opts = ParseOptions::default();
-    opts.max_depth = 300;
-    assert!(Document::parse_with(&deep, &opts).is_ok());
-    let ok = format!("{}{}", "<a>".repeat(256), "</a>".repeat(256));
-    assert!(Document::parse(&ok).is_ok());
+    // Depth counts elements only: 256 nested elements pass, with or without
+    // text, comments or processing instructions inside the deepest.
+    let nest = |n: usize, inner: &str| format!("{}{inner}{}", "<a>".repeat(n), "</a>".repeat(n));
+    for inner in ["", "text", "<!--c-->", "<?p?>"] {
+        assert!(Document::parse(&nest(256, inner)).is_ok(), "{inner}");
+    }
+    assert_eq!(
+        Document::parse(&nest(257, "")).unwrap_err(),
+        DocumentError::TooDeep { limit: 256 }
+    );
+    let deep = ParseOptions::default().with_max_depth(300);
+    assert!(Document::parse_with(&nest(300, "x"), &deep).is_ok());
 
-    let mut few = ParseOptions::default();
-    few.max_nodes = 3;
-    assert!(matches!(
-        Document::parse_with("<a><b/><c/><d/></a>", &few),
-        Err(DocumentError::Xml(_))
-    ));
+    // The node count excludes the root node.
+    let few = ParseOptions::default().with_max_nodes(4);
+    assert!(Document::parse_with("<a><b/><c/><d/></a>", &few).is_ok());
+    assert_eq!(
+        Document::parse_with("<a><b/><c/><d/><e/></a>", &few).unwrap_err(),
+        DocumentError::TooManyNodes { limit: 4 }
+    );
+    assert!(Document::parse_with("<a/>", &ParseOptions::default().with_max_nodes(1)).is_ok());
 
     // DTDs are refused by default.
     let dtd = r#"<!DOCTYPE a [<!ENTITY e "v">]><a>&e;</a>"#;
-    assert!(matches!(Document::parse(dtd), Err(DocumentError::Xml(_))));
-    let mut allow = ParseOptions::default();
-    allow.allow_dtd = true;
+    assert_eq!(
+        Document::parse(dtd).unwrap_err(),
+        DocumentError::DtdNotAllowed
+    );
+    let allow = ParseOptions::default().with_allow_dtd(true);
     let d = Document::parse_with(dtd, &allow).unwrap();
     assert_eq!(compile("string(/a)").string(&d).unwrap(), "v");
 
     // External entities are never fetched.
     let ext = r#"<!DOCTYPE a [<!ENTITY e SYSTEM "file:///etc/passwd">]><a>&e;</a>"#;
-    assert!(Document::parse_with(ext, &allow).is_err());
+    assert!(matches!(
+        Document::parse_with(ext, &allow),
+        Err(DocumentError::Xml(XmlError::UnknownEntityReference(..)))
+    ));
 
     // Exponential entity expansion is refused.
     let lol = r#"<!DOCTYPE a [
@@ -259,15 +270,24 @@ fn document_limits_and_dtd() {
       <!ENTITY g "&f;&f;&f;&f;&f;&f;&f;&f;&f;&f;">
       <!ENTITY h "&g;&g;&g;&g;&g;&g;&g;&g;&g;&g;">
     ]><a>&h;</a>"#;
-    assert!(Document::parse_with(lol, &allow).is_err());
+    assert!(matches!(
+        Document::parse_with(lol, &allow),
+        Err(DocumentError::Xml(XmlError::EntityReferenceLoop(_)))
+    ));
 
     let err = Document::parse("<a>").unwrap_err();
-    assert!(err.to_string().starts_with("malformed XML"));
+    assert!(err.to_string().starts_with("invalid XML"));
     assert!(std::error::Error::source(&err).is_some());
+    assert_eq!(
+        DocumentError::DtdNotAllowed.to_string(),
+        "document type declarations are not allowed"
+    );
 
     let wrapped = Document::from(roxmltree::Document::parse("<w/>").unwrap());
     assert_eq!(wrapped.root_element().tag_name().name(), "w");
     assert_eq!(wrapped.as_roxmltree().root_element().tag_name().name(), "w");
+    let tree: &roxmltree::Document = wrapped.as_ref();
+    assert_eq!(tree.root_element().tag_name().name(), "w");
 }
 
 #[test]

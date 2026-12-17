@@ -82,12 +82,11 @@ pub(crate) enum NodeTest {
     Pi(Option<Arc<str>>),
     /// A name test on the principal node type of the axis. `local` is `None`
     /// for `*` and `prefix:*`; `ns` is the resolved namespace URI, `None` for
-    /// an unprefixed name (the null namespace) or a bare `*`.
+    /// an unprefixed name (the null namespace) or a bare `*`, which matches
+    /// any namespace (both `None`).
     Name {
         ns: Option<Arc<str>>,
         local: Option<Arc<str>>,
-        /// `true` for a bare `*`, which matches any namespace.
-        any_ns: bool,
     },
 }
 
@@ -324,6 +323,35 @@ impl Expr {
             Expr::Literal(_) => Type::String,
             Expr::Variable { .. } => Type::Any,
             Expr::Call { func, .. } => func.return_type(),
+        }
+    }
+
+    /// Whether a predicate's truth is independent of the context position and
+    /// size: it cannot be a number (a number tests the position) or a
+    /// variable (which may hold one), and it calls neither `position()` nor
+    /// `last()` outside nested predicates, which have their own context.
+    pub(crate) fn is_position_independent(&self) -> bool {
+        matches!(
+            self.static_type(),
+            Type::Boolean | Type::String | Type::NodeSet
+        ) && !self.uses_position()
+    }
+
+    fn uses_position(&self) -> bool {
+        match self {
+            Expr::Or(items) | Expr::And(items) => items.iter().any(Expr::uses_position),
+            Expr::Binary { first, rest } => {
+                first.uses_position() || rest.iter().any(|(_, e)| e.uses_position())
+            }
+            Expr::Neg { expr, .. } => expr.uses_position(),
+            Expr::Union(items) => items.iter().any(|(e, _)| e.uses_position()),
+            // Predicates of steps and filters are evaluated in their own context.
+            Expr::Filter { primary, .. } => primary.uses_position(),
+            Expr::PathFrom { base, .. } => base.uses_position(),
+            Expr::Path { .. } | Expr::Literal(_) | Expr::Number(_) | Expr::Variable { .. } => false,
+            Expr::Call { func, args, .. } => {
+                matches!(func, Func::Position | Func::Last) || args.iter().any(Expr::uses_position)
+            }
         }
     }
 }

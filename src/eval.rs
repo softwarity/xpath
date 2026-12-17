@@ -1,13 +1,14 @@
-//! The evaluator: location steps over the 13 axes, predicates, operators and
-//! the comparison rules of XPath 1.0 section 3.4.
+//! The evaluator core: the step budget, the evaluation context, internal
+//! values and the evaluation of expressions. Location steps are in
+//! `axes.rs`, comparisons in `compare.rs`, functions in `functions.rs`.
 
-use std::collections::HashSet;
-use std::ops::Deref;
+use std::hash::{Hash, Hasher};
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 
-use roxmltree::{Node, NodeId};
+use roxmltree::Node;
 
-use crate::ast::{Axis, BinOp, Expr, NodeTest, Step};
+use crate::ast::{Expr, Type};
 use crate::document::Document;
 use crate::error::{Error, ErrorKind};
 use crate::node::{XPathNode, tree_string_value};
@@ -17,11 +18,14 @@ use crate::value::{
 
 /// Resource limits for one evaluation.
 ///
-/// A step is one node visited by an axis, one predicate test or one node
-/// visited while building a string-value. The default budget of ten million
-/// steps takes on the order of a hundred milliseconds, far beyond what a
-/// selector needs, and stops expressions such as `//*[//*[//*]]` from running
-/// for minutes on a large document.
+/// The budget is counted in steps. A step is one node visited by an axis or
+/// while building a string-value, one predicate test, or 16 bytes of string
+/// data read or produced by a function, a comparison or a conversion. So it
+/// bounds both time and memory: a default budget of ten million steps takes
+/// at most a few hundred milliseconds and produces at most 160 MB of
+/// strings, far beyond what a selector needs, while expressions such as
+/// `//*[//*[//*]]` or a `concat()` of many copies of a large document stop
+/// with [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded).
 ///
 /// ```
 /// use xpath::{Context, Document, ErrorKind, Limits, XPath};
@@ -222,6 +226,20 @@ impl Deref for Str<'_> {
     }
 }
 
+impl PartialEq for Str<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for Str<'_> {}
+
+impl Hash for Str<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
 impl<'a> From<std::borrow::Cow<'a, str>> for Str<'a> {
     fn from(c: std::borrow::Cow<'a, str>) -> Self {
         match c {
@@ -231,11 +249,20 @@ impl<'a> From<std::borrow::Cow<'a, str>> for Str<'a> {
     }
 }
 
-impl Str<'_> {
+impl<'a> Str<'a> {
     pub(crate) fn into_string(self) -> String {
         match self {
             Str::Owned(s) => s,
             other => other.to_string(),
+        }
+    }
+
+    /// The bytes `range` of the string, borrowed from the document when the
+    /// string is. `range` must lie on character boundaries.
+    pub(crate) fn slice(&self, range: Range<usize>) -> Str<'a> {
+        match self {
+            Str::Borrowed(s) => Str::Borrowed(s.get(range).unwrap_or("")),
+            other => Str::Owned(other.get(range).unwrap_or("").to_string()),
         }
     }
 }
@@ -258,15 +285,6 @@ impl<'a, 'input> Val<'a, 'input> {
             Val::Bool(b) => Value::Boolean(b),
         }
     }
-
-    fn from_value(v: &Value<'a, 'input>) -> Self {
-        match v {
-            Value::Nodes(n) => Val::Nodes(n.clone()),
-            Value::String(s) => Val::Str(Str::Owned(s.clone())),
-            Value::Number(n) => Val::Num(*n),
-            Value::Boolean(b) => Val::Bool(*b),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -281,136 +299,71 @@ pub(crate) struct Eval<'c, 'a, 'input> {
     budget: u64,
 }
 
-type R<T> = Result<T, Error>;
+pub(crate) type R<T> = Result<T, Error>;
 
-/// Mirror image of a relational operator, for `a op b` written as `b op' a`.
-fn flip(op: BinOp) -> BinOp {
-    match op {
-        BinOp::Lt => BinOp::Gt,
-        BinOp::Le => BinOp::Ge,
-        BinOp::Gt => BinOp::Lt,
-        BinOp::Ge => BinOp::Le,
-        other => other,
-    }
-}
+/// Bytes of string data that cost one step. Copying or scanning a byte is far
+/// cheaper than visiting a node, and charging strings at this rate bounds the
+/// memory an evaluation can allocate to 16 bytes per step of the budget.
+pub(crate) const BYTES_PER_STEP: usize = 16;
 
-fn cmp_num(op: BinOp, a: f64, b: f64) -> bool {
-    match op {
-        BinOp::Eq => a == b,
-        BinOp::Ne => a != b,
-        BinOp::Lt => a < b,
-        BinOp::Le => a <= b,
-        BinOp::Gt => a > b,
-        _ => a >= b,
-    }
-}
-
-fn is_equality(op: BinOp) -> bool {
-    matches!(op, BinOp::Eq | BinOp::Ne)
-}
-
-/// Index of the first node after the subtree of `node`, in document order.
-fn subtree_end(node: Node<'_, '_>) -> u32 {
-    let mut n = Some(node);
-    while let Some(cur) = n {
-        if let Some(s) = cur.next_sibling() {
-            return s.id().get();
-        }
-        n = cur.parent();
-    }
-    u32::MAX
-}
-
-fn test_tree(test: &NodeTest, n: Node<'_, '_>) -> bool {
-    match test {
-        NodeTest::Node => true,
-        NodeTest::Text => n.is_text(),
-        NodeTest::Comment => n.is_comment(),
-        NodeTest::Pi(target) => {
-            n.is_pi()
-                && target
-                    .as_deref()
-                    .is_none_or(|t| n.pi().is_some_and(|p| p.target == t))
-        }
-        NodeTest::Name { ns, local, any_ns } => {
-            if !n.is_element() {
-                return false;
-            }
-            let name = n.tag_name();
-            local.as_deref().is_none_or(|l| name.name() == l)
-                && (*any_ns || non_empty(name.namespace()) == ns.as_deref())
-        }
-    }
-}
-
-/// Test on an attribute (`ns_node == false`) or namespace node, whose
-/// expanded-name is (`uri`, `local`).
-fn test_other(test: &NodeTest, uri: Option<&str>, local: &str, is_principal: bool) -> bool {
-    match test {
-        NodeTest::Node => true,
-        NodeTest::Name {
-            ns,
-            local: l,
-            any_ns,
-        } => {
-            is_principal
-                && l.as_deref().is_none_or(|l| l == local)
-                && (*any_ns || ns.as_deref() == uri)
-        }
-        _ => false,
-    }
-}
-
-fn test_node(test: &NodeTest, n: XPathNode<'_, '_>, axis: Axis) -> bool {
-    use crate::node::NodeType;
-    match n.node_type() {
-        NodeType::Attribute => {
-            let uri = n.namespace_uri();
-            test_other(
-                test,
-                (!uri.is_empty()).then_some(uri),
-                n.local_name(),
-                axis == Axis::Attribute,
-            )
-        }
-        NodeType::Namespace => test_other(test, None, n.local_name(), axis == Axis::Namespace),
-        _ => test_tree(test, n.tree_node()),
-    }
+/// Steps charged for `bytes` bytes of string data.
+fn bytes_cost(bytes: usize) -> u64 {
+    (bytes / BYTES_PER_STEP) as u64
 }
 
 impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
     pub(crate) fn new(ctx: &Context<'c, 'a, 'input>) -> Self {
         Eval {
             vars: ctx.variables,
-            budget: ctx.limits.max_steps,
+            budget: ctx.limits.max_steps(),
         }
     }
 
+    /// Spends one step.
     #[inline]
-    fn tick(&mut self) -> R<()> {
-        if self.budget == 0 {
+    pub(crate) fn tick(&mut self) -> R<()> {
+        self.charge(1)
+    }
+
+    /// Spends `steps` steps; a budget of N allows exactly N.
+    #[inline]
+    pub(crate) fn charge(&mut self, steps: u64) -> R<()> {
+        if steps > self.budget {
+            self.budget = 0;
             return Err(Error::limit());
         }
-        self.budget -= 1;
+        self.budget -= steps;
         Ok(())
+    }
+
+    /// Spends the steps for reading or producing `bytes` bytes of string.
+    #[inline]
+    pub(crate) fn charge_bytes(&mut self, bytes: usize) -> R<()> {
+        self.charge(bytes_cost(bytes))
     }
 
     // ---- conversions -------------------------------------------------
 
+    /// The string-value of a node: one step per node visited, plus the bytes
+    /// copied when an element has several text descendants.
     pub(crate) fn string_value(&mut self, n: XPathNode<'a, 'input>) -> R<Str<'a>> {
         if !n.is_tree() {
             return Ok(n.string_value().into());
         }
         let budget = &mut self.budget;
-        let s = tree_string_value(n.tree_node(), &mut || {
-            if *budget == 0 {
+        let mut exhausted = false;
+        let s = tree_string_value(n.tree_node(), &mut |copied| {
+            let cost = 1 + bytes_cost(copied);
+            if cost > *budget {
+                exhausted = true;
+                *budget = 0;
                 false
             } else {
-                *budget -= 1;
+                *budget -= cost;
                 true
             }
         });
-        if self.budget == 0 {
+        if exhausted {
             return Err(Error::limit());
         }
         Ok(s.into())
@@ -432,9 +385,18 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
         Ok(match v {
             Val::Num(n) => n,
             Val::Bool(b) => f64::from(u8::from(b)),
-            Val::Str(s) => string_to_number(&s),
-            v @ Val::Nodes(_) => string_to_number(&self.string_of(v)?),
+            Val::Str(s) => self.parse_number(&s)?,
+            v @ Val::Nodes(_) => {
+                let s = self.string_of(v)?;
+                self.parse_number(&s)?
+            }
         })
+    }
+
+    /// `number(string)`, charged for the bytes read.
+    pub(crate) fn parse_number(&mut self, s: &str) -> R<f64> {
+        self.charge_bytes(s.len())?;
+        Ok(string_to_number(s))
     }
 
     pub(crate) fn boolean_of(v: &Val<'a, 'input>) -> bool {
@@ -461,14 +423,23 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
         }
     }
 
+    /// `boolean(e)`. A node-set is only tested for emptiness, which stops at
+    /// its first node instead of building it.
+    pub(crate) fn truth(&mut self, e: &Expr, c: Ctx<'a, 'input>) -> R<bool> {
+        if e.static_type() == Type::NodeSet {
+            return self.exists(e, c);
+        }
+        let v = self.eval(e, c)?;
+        Ok(Self::boolean_of(&v))
+    }
+
     // ---- expressions -------------------------------------------------
 
     pub(crate) fn eval(&mut self, e: &Expr, c: Ctx<'a, 'input>) -> R<Val<'a, 'input>> {
         match e {
             Expr::Or(items) => {
                 for item in items {
-                    let v = self.eval(item, c)?;
-                    if Self::boolean_of(&v) {
+                    if self.truth(item, c)? {
                         return Ok(Val::Bool(true));
                     }
                 }
@@ -476,8 +447,7 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
             }
             Expr::And(items) => {
                 for item in items {
-                    let v = self.eval(item, c)?;
-                    if !Self::boolean_of(&v) {
+                    if !self.truth(item, c)? {
                         return Ok(Val::Bool(false));
                     }
                 }
@@ -531,17 +501,7 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
             }
             Expr::Literal(s) => Ok(Val::Str(Str::Shared(Arc::clone(s)))),
             Expr::Number(n) => Ok(Val::Num(*n)),
-            Expr::Variable { name, pos } => self
-                .vars
-                .and_then(|v| v.get_expanded(name))
-                .map(Val::from_value)
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::UnknownVariable,
-                        *pos,
-                        format!("variable '${name}' is not bound"),
-                    )
-                }),
+            Expr::Variable { name, pos } => self.variable(name, *pos),
             Expr::Call {
                 func,
                 args,
@@ -550,431 +510,26 @@ impl<'c, 'a, 'input> Eval<'c, 'a, 'input> {
         }
     }
 
-    fn binary(
-        &mut self,
-        op: BinOp,
-        lhs: Val<'a, 'input>,
-        rhs: Val<'a, 'input>,
-    ) -> R<Val<'a, 'input>> {
-        let f: fn(f64, f64) -> f64 = match op {
-            BinOp::Add => |a, b| a + b,
-            BinOp::Sub => |a, b| a - b,
-            BinOp::Mul => |a, b| a * b,
-            BinOp::Div => |a, b| a / b,
-            // Truncating remainder, like Java's `%` and C's fmod.
-            BinOp::Mod => |a, b| a % b,
-            _ => return self.compare(op, lhs, rhs).map(Val::Bool),
+    /// The value of a variable, copied into this evaluation (and charged).
+    fn variable(&mut self, name: &str, pos: usize) -> R<Val<'a, 'input>> {
+        let Some(value) = self.vars.and_then(|v| v.get(name)) else {
+            return Err(Error::new(
+                ErrorKind::UnknownVariable,
+                pos,
+                format!("variable '${name}' is not bound"),
+            ));
         };
-        let a = self.number_of(lhs)?;
-        let b = self.number_of(rhs)?;
-        Ok(Val::Num(f(a, b)))
+        Ok(match value {
+            Value::Nodes(n) => {
+                self.charge(n.len() as u64)?;
+                Val::Nodes(n.clone())
+            }
+            Value::String(s) => {
+                self.charge_bytes(s.len())?;
+                Val::Str(Str::Owned(s.clone()))
+            }
+            Value::Number(n) => Val::Num(*n),
+            Value::Boolean(b) => Val::Bool(*b),
+        })
     }
-
-    /// Comparison rules of XPath 1.0, section 3.4.
-    fn compare(&mut self, op: BinOp, l: Val<'a, 'input>, r: Val<'a, 'input>) -> R<bool> {
-        match (l, r) {
-            (Val::Nodes(a), Val::Nodes(b)) => self.compare_node_sets(op, &a, &b),
-            (Val::Nodes(a), other) => self.compare_nodes_atom(op, &a, other),
-            (other, Val::Nodes(b)) => self.compare_nodes_atom(flip(op), &b, other),
-            (l, r) => {
-                if is_equality(op) {
-                    let eq = if matches!(l, Val::Bool(_)) || matches!(r, Val::Bool(_)) {
-                        Self::boolean_of(&l) == Self::boolean_of(&r)
-                    } else if matches!(l, Val::Num(_)) || matches!(r, Val::Num(_)) {
-                        let (a, b) = (self.number_of(l)?, self.number_of(r)?);
-                        return Ok(cmp_num(op, a, b));
-                    } else {
-                        *self.string_of(l)? == *self.string_of(r)?
-                    };
-                    Ok(eq == (op == BinOp::Eq))
-                } else {
-                    let (a, b) = (self.number_of(l)?, self.number_of(r)?);
-                    Ok(cmp_num(op, a, b))
-                }
-            }
-        }
-    }
-
-    /// `node-set op atom`, where `op` has the node-set on its left.
-    fn compare_nodes_atom(
-        &mut self,
-        op: BinOp,
-        nodes: &[XPathNode<'a, 'input>],
-        atom: Val<'a, 'input>,
-    ) -> R<bool> {
-        match atom {
-            Val::Bool(b) => {
-                let a = !nodes.is_empty();
-                Ok(if is_equality(op) {
-                    (a == b) == (op == BinOp::Eq)
-                } else {
-                    cmp_num(op, f64::from(u8::from(a)), f64::from(u8::from(b)))
-                })
-            }
-            Val::Num(x) => {
-                for &n in nodes {
-                    let s = self.string_value(n)?;
-                    if cmp_num(op, string_to_number(&s), x) {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            Val::Str(s) => {
-                if is_equality(op) {
-                    for &n in nodes {
-                        let v = self.string_value(n)?;
-                        if (*v == *s) == (op == BinOp::Eq) {
-                            return Ok(true);
-                        }
-                    }
-                    Ok(false)
-                } else {
-                    let x = string_to_number(&s);
-                    for &n in nodes {
-                        let v = self.string_value(n)?;
-                        if cmp_num(op, string_to_number(&v), x) {
-                            return Ok(true);
-                        }
-                    }
-                    Ok(false)
-                }
-            }
-            Val::Nodes(_) => Ok(false), // handled by compare_node_sets
-        }
-    }
-
-    fn compare_node_sets(
-        &mut self,
-        op: BinOp,
-        a: &[XPathNode<'a, 'input>],
-        b: &[XPathNode<'a, 'input>],
-    ) -> R<bool> {
-        if a.is_empty() || b.is_empty() {
-            return Ok(false);
-        }
-        match op {
-            BinOp::Eq => {
-                let mut set = HashSet::with_capacity(b.len());
-                for &n in b {
-                    set.insert(self.string_value(n)?.into_string());
-                }
-                for &n in a {
-                    if set.contains(&*self.string_value(n)?) {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            BinOp::Ne => {
-                // True unless every string-value on both sides is the same.
-                let first = self.string_value(a[0])?.into_string();
-                for &n in a.iter().chain(b) {
-                    if *self.string_value(n)? != *first {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            _ => {
-                // Some pair satisfies `x op y` iff the extreme values do.
-                let (amin, amax) = self.number_range(a)?;
-                let (bmin, bmax) = self.number_range(b)?;
-                Ok(match op {
-                    BinOp::Lt => amin < bmax,
-                    BinOp::Le => amin <= bmax,
-                    BinOp::Gt => amax > bmin,
-                    _ => amax >= bmin,
-                })
-            }
-        }
-    }
-
-    /// Minimum and maximum of the numeric string-values, NaNs ignored
-    /// (NaN, NaN when all are NaN, which makes every comparison false).
-    fn number_range(&mut self, nodes: &[XPathNode<'a, 'input>]) -> R<(f64, f64)> {
-        let (mut lo, mut hi) = (f64::NAN, f64::NAN);
-        for &n in nodes {
-            let x = string_to_number(&self.string_value(n)?);
-            if !x.is_nan() {
-                lo = if lo.is_nan() { x } else { lo.min(x) };
-                hi = if hi.is_nan() { x } else { hi.max(x) };
-            }
-        }
-        Ok((lo, hi))
-    }
-
-    // ---- location paths ----------------------------------------------
-
-    fn steps(
-        &mut self,
-        steps: &[Step],
-        mut nodes: Vec<XPathNode<'a, 'input>>,
-    ) -> R<Vec<XPathNode<'a, 'input>>> {
-        for step in steps {
-            if nodes.is_empty() {
-                break;
-            }
-            nodes = self.step(step, &nodes)?;
-        }
-        Ok(nodes)
-    }
-
-    fn step(
-        &mut self,
-        step: &Step,
-        input: &[XPathNode<'a, 'input>],
-    ) -> R<Vec<XPathNode<'a, 'input>>> {
-        let mut out = Vec::new();
-        let mut buf = Vec::new();
-        // Without predicates, the descendants of a context node that lies in
-        // an earlier context node's subtree are already in the result.
-        let skip_nested = step.predicates.is_empty()
-            && matches!(step.axis, Axis::Descendant | Axis::DescendantOrSelf);
-        let mut covered_until = 0u32;
-        for &n in input {
-            if skip_nested && n.is_tree() {
-                let id = n.tree_node().id().get();
-                if id < covered_until {
-                    continue;
-                }
-                covered_until = subtree_end(n.tree_node());
-            }
-            buf.clear();
-            self.axis(step.axis, &step.test, n, &mut buf)?;
-            if !step.predicates.is_empty() {
-                self.predicates(&step.predicates, &mut buf)?;
-            }
-            if step.axis.is_reverse() {
-                buf.reverse();
-            }
-            if out.is_empty() {
-                std::mem::swap(&mut out, &mut buf);
-            } else {
-                out.extend_from_slice(&buf);
-            }
-        }
-        if input.len() > 1 {
-            if !out.is_sorted() {
-                out.sort_unstable();
-            }
-            out.dedup();
-        }
-        Ok(out)
-    }
-
-    pub(crate) fn predicates(
-        &mut self,
-        preds: &[Expr],
-        nodes: &mut Vec<XPathNode<'a, 'input>>,
-    ) -> R<()> {
-        for p in preds {
-            if nodes.is_empty() {
-                return Ok(());
-            }
-            if let Expr::Number(k) = p {
-                // `[k]`: keep only the k-th node.
-                self.tick()?;
-                #[allow(clippy::cast_precision_loss)]
-                let len = nodes.len() as f64;
-                if k.fract() == 0.0 && *k >= 1.0 && *k <= len {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let keep = nodes[*k as usize - 1];
-                    nodes.clear();
-                    nodes.push(keep);
-                } else {
-                    nodes.clear();
-                }
-                continue;
-            }
-            let size = nodes.len();
-            let mut kept = 0;
-            for i in 0..size {
-                self.tick()?;
-                let node = nodes[i];
-                let v = self.eval(
-                    p,
-                    Ctx {
-                        node,
-                        pos: i + 1,
-                        size,
-                    },
-                )?;
-                #[allow(clippy::cast_precision_loss)]
-                let keep = match v {
-                    Val::Num(x) => x == (i + 1) as f64,
-                    other => Self::boolean_of(&other),
-                };
-                if keep {
-                    nodes[kept] = node;
-                    kept += 1;
-                }
-            }
-            nodes.truncate(kept);
-        }
-        Ok(())
-    }
-
-    #[inline]
-    fn push_tree(
-        &mut self,
-        test: &NodeTest,
-        n: Node<'a, 'input>,
-        out: &mut Vec<XPathNode<'a, 'input>>,
-    ) -> R<()> {
-        self.tick()?;
-        if test_tree(test, n) {
-            out.push(XPathNode::tree(n));
-        }
-        Ok(())
-    }
-
-    /// Pushes the nodes of `axis` from `n` that pass `test`, in axis order.
-    #[allow(clippy::too_many_lines)]
-    fn axis(
-        &mut self,
-        axis: Axis,
-        test: &NodeTest,
-        n: XPathNode<'a, 'input>,
-        out: &mut Vec<XPathNode<'a, 'input>>,
-    ) -> R<()> {
-        let tree = n.tree_node();
-        let is_tree = n.is_tree();
-        match axis {
-            Axis::SelfAxis => {
-                self.tick()?;
-                if test_node(test, n, Axis::SelfAxis) {
-                    out.push(n);
-                }
-            }
-            Axis::Child => {
-                if is_tree {
-                    for c in tree.children() {
-                        self.push_tree(test, c, out)?;
-                    }
-                }
-            }
-            Axis::Descendant | Axis::DescendantOrSelf => {
-                if axis == Axis::DescendantOrSelf {
-                    self.tick()?;
-                    if test_node(test, n, Axis::DescendantOrSelf) {
-                        out.push(n);
-                    }
-                }
-                if is_tree {
-                    for d in tree.descendants().skip(1) {
-                        self.push_tree(test, d, out)?;
-                    }
-                }
-            }
-            Axis::Parent => {
-                if let Some(p) = n.parent() {
-                    self.push_tree(test, p.tree_node(), out)?;
-                }
-            }
-            Axis::Ancestor | Axis::AncestorOrSelf => {
-                if axis == Axis::AncestorOrSelf {
-                    self.tick()?;
-                    if test_node(test, n, Axis::AncestorOrSelf) {
-                        out.push(n);
-                    }
-                }
-                let mut p = n.parent().map(|p| p.tree_node());
-                while let Some(a) = p {
-                    self.push_tree(test, a, out)?;
-                    p = a.parent();
-                }
-            }
-            Axis::FollowingSibling => {
-                if is_tree {
-                    let mut s = tree.next_sibling();
-                    while let Some(x) = s {
-                        self.push_tree(test, x, out)?;
-                        s = x.next_sibling();
-                    }
-                }
-            }
-            Axis::PrecedingSibling => {
-                if is_tree {
-                    let mut s = tree.prev_sibling();
-                    while let Some(x) = s {
-                        self.push_tree(test, x, out)?;
-                        s = x.prev_sibling();
-                    }
-                }
-            }
-            Axis::Following => {
-                // Everything after the node in document order, minus its
-                // descendants. For an attribute or namespace node, that
-                // includes the owner element's descendants.
-                let start = if is_tree {
-                    subtree_end(tree)
-                } else {
-                    tree.id().get() + 1
-                };
-                let doc = tree.document();
-                let mut id = start;
-                while id < u32::MAX {
-                    let Some(x) = doc.get_node(NodeId::new(id)) else {
-                        break;
-                    };
-                    self.push_tree(test, x, out)?;
-                    id += 1;
-                }
-            }
-            Axis::Preceding => {
-                // Everything before the node, minus its ancestors (for an
-                // attribute or namespace node, the owner is an ancestor).
-                let doc = tree.document();
-                let mut next_ancestor = tree.parent();
-                let mut id = tree.id().get();
-                while id > 0 {
-                    id -= 1;
-                    if next_ancestor.is_some_and(|a| a.id().get() == id) {
-                        next_ancestor = next_ancestor.and_then(|a| a.parent());
-                        continue;
-                    }
-                    let Some(x) = doc.get_node(NodeId::new(id)) else {
-                        break;
-                    };
-                    self.push_tree(test, x, out)?;
-                }
-            }
-            Axis::Attribute => {
-                if is_tree && tree.is_element() {
-                    for (i, a) in tree.attributes().enumerate() {
-                        self.tick()?;
-                        if test_other(test, non_empty(a.namespace()), a.name(), true) {
-                            #[allow(clippy::cast_possible_truncation)]
-                            out.push(XPathNode::attribute_of(tree, i as u32));
-                        }
-                    }
-                }
-            }
-            Axis::Namespace => {
-                if is_tree && tree.is_element() {
-                    self.tick()?;
-                    if test_other(test, None, "xml", true) {
-                        out.push(XPathNode::namespace_of(tree, 0));
-                    }
-                    for (i, ns) in tree.namespaces().enumerate() {
-                        self.tick()?;
-                        if !ns.uri().is_empty()
-                            && test_other(test, None, ns.name().unwrap_or(""), true)
-                        {
-                            #[allow(clippy::cast_possible_truncation)]
-                            out.push(XPathNode::namespace_of(tree, i as u32 + 1));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// roxmltree reports the null namespace of an element under `xmlns=""` as
-/// `Some("")`; XPath has a single null namespace.
-fn non_empty(uri: Option<&str>) -> Option<&str> {
-    uri.filter(|u| !u.is_empty())
 }

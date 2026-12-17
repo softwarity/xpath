@@ -1,6 +1,7 @@
 //! Tokenizer for XPath 1.0 expressions (section 3.7 of the Recommendation),
 //! including the context-dependent disambiguation rules for `*` and
-//! operator names.
+//! operator names. Tokens are produced one at a time, as the parser asks for
+//! them, so the first error reported is the leftmost one.
 
 use crate::ast::{Axis, NodeTypeTest};
 use crate::error::{Error, ErrorKind};
@@ -25,11 +26,12 @@ pub(crate) enum Op {
     Ge,
 }
 
-/// A qualified name as written in the expression: optional prefix and local part.
+/// A qualified name as written in the expression: optional prefix and local
+/// part. For a name test, the local part is `None` for `*` and `prefix:*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QName<'s> {
+pub(crate) struct QName<'s, L = &'s str> {
     pub prefix: Option<&'s str>,
-    pub local: &'s str,
+    pub local: L,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,11 +45,7 @@ pub(crate) enum Tok<'s> {
     At,
     Comma,
     ColonColon,
-    /// `*`, `prefix:*` (local `None`) or a QName.
-    NameTest {
-        prefix: Option<&'s str>,
-        local: Option<&'s str>,
-    },
+    NameTest(QName<'s, Option<&'s str>>),
     NodeType(NodeTypeTest),
     FunctionName(QName<'s>),
     Axis(Axis),
@@ -85,31 +83,38 @@ pub(crate) fn is_name_char(c: char) -> bool {
             '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
-struct Lexer<'s> {
+pub(crate) struct Lexer<'s> {
     src: &'s str,
     pos: usize,
-    tokens: Vec<Token<'s>>,
+    /// The previous token, for the disambiguation rules.
+    last: Option<Tok<'s>>,
+}
+
+/// What follows an NCName: `:local`, `:*`, or nothing.
+enum Suffix<'s> {
+    None,
+    Star,
+    Local(&'s str),
 }
 
 impl<'s> Lexer<'s> {
+    pub(crate) fn new(src: &'s str) -> Self {
+        Lexer {
+            src,
+            pos: 0,
+            last: None,
+        }
+    }
+
     fn peek(&self) -> Option<char> {
         self.src[self.pos..].chars().next()
     }
 
-    fn peek_at(&self, offset: usize) -> Option<char> {
-        self.src[self.pos..].chars().nth(offset)
+    fn peek2(&self) -> Option<char> {
+        self.src[self.pos..].chars().nth(1)
     }
 
-    fn skip_space(&mut self) {
-        while let Some(c) = self.peek() {
-            if !is_xml_space(c) {
-                break;
-            }
-            self.pos += 1;
-        }
-    }
-
-    /// The first non-space character at or after `from`, with its byte offset.
+    /// The first non-space character at or after `from`, with its offset.
     fn next_significant(&self, from: usize) -> (usize, Option<char>) {
         let rest = &self.src[from..];
         let skip = rest.len() - rest.trim_start_matches(is_xml_space).len();
@@ -133,23 +138,148 @@ impl<'s> Lexer<'s> {
         &self.src[start..start + len]
     }
 
-    /// Whether the previous token ends an operand, which makes `*` a multiply
-    /// operator and an NCName an operator name (XPath 1.0, section 3.7).
-    fn after_operand(&self) -> bool {
-        match self.tokens.last() {
-            None => false,
-            Some(t) => !matches!(
-                t.tok,
-                Tok::At | Tok::ColonColon | Tok::LParen | Tok::LBracket | Tok::Comma | Tok::Op(_)
-            ),
+    /// After an NCName: `:local` or (`star` allowing it) `:*`, with no
+    /// whitespace inside the QName; `::` is not a suffix.
+    fn qname_suffix(&mut self, star: bool) -> Result<Suffix<'s>, Error> {
+        if self.peek() != Some(':') || self.peek2() == Some(':') {
+            return Ok(Suffix::None);
+        }
+        match self.peek2() {
+            Some('*') if star => {
+                self.pos += 2;
+                Ok(Suffix::Star)
+            }
+            Some(c) if is_name_start(c) => {
+                self.pos += 1;
+                Ok(Suffix::Local(self.ncname()))
+            }
+            _ => Err(Error::new(
+                ErrorKind::Syntax,
+                self.pos + 1,
+                if star {
+                    "expected a name or '*' after ':'"
+                } else {
+                    "expected a name after ':'"
+                },
+            )),
         }
     }
 
-    fn push(&mut self, tok: Tok<'s>, pos: usize) {
-        self.tokens.push(Token { tok, pos });
+    /// Whether the previous token ends an operand, which makes `*` a multiply
+    /// operator and an NCName an operator name (XPath 1.0, section 3.7).
+    fn after_operand(&self) -> bool {
+        self.last.is_some_and(|t| {
+            !matches!(
+                t,
+                Tok::At | Tok::ColonColon | Tok::LParen | Tok::LBracket | Tok::Comma | Tok::Op(_)
+            )
+        })
     }
 
-    fn number(&mut self, start: usize) -> Result<(), Error> {
+    /// The next token, or the error at its position.
+    pub(crate) fn next_token(&mut self) -> Result<Token<'s>, Error> {
+        self.pos = self.next_significant(self.pos).0;
+        let start = self.pos;
+        let tok = match self.peek() {
+            None => Tok::Eof,
+            Some(c) => match self.punctuation(c) {
+                Some((tok, len)) => {
+                    self.pos += len;
+                    tok
+                }
+                None => self.word(c, start)?,
+            },
+        };
+        self.last = Some(tok);
+        Ok(Token { tok, pos: start })
+    }
+
+    /// Single- and double-character tokens.
+    fn punctuation(&self, c: char) -> Option<(Tok<'s>, usize)> {
+        let next = self.peek2();
+        let one = |t| Some((t, 1));
+        let two = |t| Some((t, 2));
+        match (c, next) {
+            ('(', _) => one(Tok::LParen),
+            (')', _) => one(Tok::RParen),
+            ('[', _) => one(Tok::LBracket),
+            (']', _) => one(Tok::RBracket),
+            (',', _) => one(Tok::Comma),
+            ('@', _) => one(Tok::At),
+            ('|', _) => one(Tok::Op(Op::Pipe)),
+            ('+', _) => one(Tok::Op(Op::Plus)),
+            ('-', _) => one(Tok::Op(Op::Minus)),
+            ('=', _) => one(Tok::Op(Op::Eq)),
+            ('!', Some('=')) => two(Tok::Op(Op::Ne)),
+            ('<', Some('=')) => two(Tok::Op(Op::Le)),
+            ('<', _) => one(Tok::Op(Op::Lt)),
+            ('>', Some('=')) => two(Tok::Op(Op::Ge)),
+            ('>', _) => one(Tok::Op(Op::Gt)),
+            ('/', Some('/')) => two(Tok::Op(Op::DoubleSlash)),
+            ('/', _) => one(Tok::Op(Op::Slash)),
+            (':', Some(':')) => two(Tok::ColonColon),
+            ('.', Some('.')) => two(Tok::DotDot),
+            ('.', d) if !d.is_some_and(|d| d.is_ascii_digit()) => one(Tok::Dot),
+            ('*', _) if self.after_operand() => one(Tok::Op(Op::Mul)),
+            ('*', _) => one(Tok::NameTest(QName {
+                prefix: None,
+                local: None,
+            })),
+            _ => None,
+        }
+    }
+
+    /// Literals, numbers, variables and names.
+    fn word(&mut self, c: char, start: usize) -> Result<Tok<'s>, Error> {
+        match c {
+            '"' | '\'' => {
+                let body = start + 1;
+                let Some(len) = self.src[body..].find(c) else {
+                    return Err(Error::new(
+                        ErrorKind::Syntax,
+                        start,
+                        "unterminated string literal",
+                    ));
+                };
+                self.pos = body + len + 1;
+                Ok(Tok::Literal(&self.src[body..body + len]))
+            }
+            '0'..='9' | '.' => Ok(self.number(start)),
+            '$' => self.variable(),
+            c if is_name_start(c) => self.name(start),
+            _ => Err(Error::new(
+                ErrorKind::Syntax,
+                start,
+                format!("unexpected character '{c}'"),
+            )),
+        }
+    }
+
+    /// `'$' QName`, with no whitespace after the `$`.
+    fn variable(&mut self) -> Result<Tok<'s>, Error> {
+        self.pos += 1;
+        if !self.peek().is_some_and(is_name_start) {
+            return Err(Error::new(
+                ErrorKind::Syntax,
+                self.pos,
+                "expected a variable name after '$'",
+            ));
+        }
+        let first = self.ncname();
+        Ok(Tok::Variable(match self.qname_suffix(false)? {
+            Suffix::Local(local) => QName {
+                prefix: Some(first),
+                local,
+            },
+            Suffix::None | Suffix::Star => QName {
+                prefix: None,
+                local: first,
+            },
+        }))
+    }
+
+    /// `Digits ('.' Digits?)? | '.' Digits`, which Rust always parses.
+    fn number(&mut self, start: usize) -> Tok<'s> {
         let bytes = self.src.as_bytes();
         let mut end = start;
         while end < bytes.len() && bytes[end].is_ascii_digit() {
@@ -161,209 +291,58 @@ impl<'s> Lexer<'s> {
                 end += 1;
             }
         }
-        let text = &self.src[start..end];
-        let value = text
-            .parse::<f64>()
-            .map_err(|_| Error::new(ErrorKind::Syntax, start, "invalid number"))?;
         self.pos = end;
-        self.push(Tok::Number(value), start);
-        Ok(())
+        Tok::Number(self.src[start..end].parse().unwrap_or(f64::NAN))
     }
 
-    fn name_token(&mut self, start: usize) -> Result<(), Error> {
+    /// An NCName or QName: operator name, name test, node type, function
+    /// name or axis name, by the rules of section 3.7.
+    fn name(&mut self, start: usize) -> Result<Tok<'s>, Error> {
         let first = self.ncname();
         if self.after_operand() {
-            let op = match first {
-                "and" => Op::And,
-                "or" => Op::Or,
-                "mod" => Op::Mod,
-                "div" => Op::Div,
-                _ => {
-                    return Err(Error::new(
-                        ErrorKind::Syntax,
-                        start,
-                        format!("expected an operator, found '{first}'"),
-                    ));
-                }
+            return match first {
+                "and" => Ok(Tok::Op(Op::And)),
+                "or" => Ok(Tok::Op(Op::Or)),
+                "mod" => Ok(Tok::Op(Op::Mod)),
+                "div" => Ok(Tok::Op(Op::Div)),
+                _ => Err(Error::new(
+                    ErrorKind::Syntax,
+                    start,
+                    format!("expected an operator, found '{first}'"),
+                )),
             };
-            self.push(Tok::Op(op), start);
-            return Ok(());
         }
-        // `prefix:*` and `prefix:local` (no whitespace allowed inside a QName).
-        if self.peek() == Some(':') && self.peek_at(1) != Some(':') {
-            match self.peek_at(1) {
-                Some('*') => {
-                    self.pos += 2;
-                    self.push(
-                        Tok::NameTest {
-                            prefix: Some(first),
-                            local: None,
-                        },
-                        start,
-                    );
-                    return Ok(());
-                }
-                Some(c) if is_name_start(c) => {
-                    self.pos += 1;
-                    let local = self.ncname();
-                    let qname = QName {
-                        prefix: Some(first),
-                        local,
-                    };
-                    let (_, next) = self.next_significant(self.pos);
-                    let tok = if next == Some('(') {
-                        Tok::FunctionName(qname)
-                    } else {
-                        Tok::NameTest {
-                            prefix: Some(first),
-                            local: Some(local),
-                        }
-                    };
-                    self.push(tok, start);
-                    return Ok(());
-                }
-                _ => {
-                    return Err(Error::new(
-                        ErrorKind::Syntax,
-                        self.pos + 1,
-                        "expected a name or '*' after ':'",
-                    ));
-                }
-            }
-        }
+        let suffix = self.qname_suffix(true)?;
         let (at, next) = self.next_significant(self.pos);
-        if next == Some('(') {
-            let tok = match NodeTypeTest::from_name(first) {
+        Ok(match suffix {
+            Suffix::Star => Tok::NameTest(QName {
+                prefix: Some(first),
+                local: None,
+            }),
+            Suffix::Local(local) if next == Some('(') => Tok::FunctionName(QName {
+                prefix: Some(first),
+                local,
+            }),
+            Suffix::Local(local) => Tok::NameTest(QName {
+                prefix: Some(first),
+                local: Some(local),
+            }),
+            Suffix::None if next == Some('(') => match NodeTypeTest::from_name(first) {
                 Some(t) => Tok::NodeType(t),
                 None => Tok::FunctionName(QName {
                     prefix: None,
                     local: first,
                 }),
-            };
-            self.push(tok, start);
-        } else if self.src[at..].starts_with("::") {
-            let axis = Axis::from_name(first).ok_or_else(|| {
-                Error::new(ErrorKind::Syntax, start, format!("unknown axis '{first}'"))
-            })?;
-            self.push(Tok::Axis(axis), start);
-        } else {
-            self.push(
-                Tok::NameTest {
-                    prefix: None,
-                    local: Some(first),
-                },
-                start,
-            );
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn run(mut self) -> Result<Vec<Token<'s>>, Error> {
-        loop {
-            self.skip_space();
-            let start = self.pos;
-            let Some(c) = self.peek() else {
-                self.push(Tok::Eof, start);
-                return Ok(self.tokens);
-            };
-            let simple = |t| Some((t, 1));
-            let fixed: Option<(Tok<'s>, usize)> = match c {
-                '(' => simple(Tok::LParen),
-                ')' => simple(Tok::RParen),
-                '[' => simple(Tok::LBracket),
-                ']' => simple(Tok::RBracket),
-                ',' => simple(Tok::Comma),
-                '@' => simple(Tok::At),
-                '|' => simple(Tok::Op(Op::Pipe)),
-                '+' => simple(Tok::Op(Op::Plus)),
-                '-' => simple(Tok::Op(Op::Minus)),
-                '=' => simple(Tok::Op(Op::Eq)),
-                '!' if self.peek_at(1) == Some('=') => Some((Tok::Op(Op::Ne), 2)),
-                '<' if self.peek_at(1) == Some('=') => Some((Tok::Op(Op::Le), 2)),
-                '<' => simple(Tok::Op(Op::Lt)),
-                '>' if self.peek_at(1) == Some('=') => Some((Tok::Op(Op::Ge), 2)),
-                '>' => simple(Tok::Op(Op::Gt)),
-                '/' if self.peek_at(1) == Some('/') => Some((Tok::Op(Op::DoubleSlash), 2)),
-                '/' => simple(Tok::Op(Op::Slash)),
-                ':' if self.peek_at(1) == Some(':') => Some((Tok::ColonColon, 2)),
-                '.' if self.peek_at(1) == Some('.') => Some((Tok::DotDot, 2)),
-                '.' if !self.peek_at(1).is_some_and(|d| d.is_ascii_digit()) => simple(Tok::Dot),
-                '*' => {
-                    if self.after_operand() {
-                        simple(Tok::Op(Op::Mul))
-                    } else {
-                        simple(Tok::NameTest {
-                            prefix: None,
-                            local: None,
-                        })
-                    }
-                }
-                _ => None,
-            };
-            if let Some((tok, len)) = fixed {
-                self.pos += len;
-                self.push(tok, start);
-                continue;
+            },
+            Suffix::None if self.src[at..].starts_with("::") => {
+                Tok::Axis(Axis::from_name(first).ok_or_else(|| {
+                    Error::new(ErrorKind::Syntax, start, format!("unknown axis '{first}'"))
+                })?)
             }
-            match c {
-                '"' | '\'' => {
-                    let body = start + 1;
-                    let Some(len) = self.src[body..].find(c) else {
-                        return Err(Error::new(
-                            ErrorKind::Syntax,
-                            start,
-                            "unterminated string literal",
-                        ));
-                    };
-                    self.pos = body + len + 1;
-                    self.push(Tok::Literal(&self.src[body..body + len]), start);
-                }
-                '0'..='9' | '.' => self.number(start)?,
-                '$' => {
-                    self.pos += 1;
-                    if !self.peek().is_some_and(is_name_start) {
-                        return Err(Error::new(
-                            ErrorKind::Syntax,
-                            self.pos,
-                            "expected a variable name after '$'",
-                        ));
-                    }
-                    let first = self.ncname();
-                    let qname =
-                        if self.peek() == Some(':') && self.peek_at(1).is_some_and(is_name_start) {
-                            self.pos += 1;
-                            QName {
-                                prefix: Some(first),
-                                local: self.ncname(),
-                            }
-                        } else {
-                            QName {
-                                prefix: None,
-                                local: first,
-                            }
-                        };
-                    self.push(Tok::Variable(qname), start);
-                }
-                c if is_name_start(c) => self.name_token(start)?,
-                _ => {
-                    return Err(Error::new(
-                        ErrorKind::Syntax,
-                        start,
-                        format!("unexpected character '{c}'"),
-                    ));
-                }
-            }
-        }
+            Suffix::None => Tok::NameTest(QName {
+                prefix: None,
+                local: Some(first),
+            }),
+        })
     }
-}
-
-/// Splits an expression into tokens, ending with [`Tok::Eof`].
-pub(crate) fn tokenize(src: &str) -> Result<Vec<Token<'_>>, Error> {
-    Lexer {
-        src,
-        pos: 0,
-        tokens: Vec::new(),
-    }
-    .run()
 }

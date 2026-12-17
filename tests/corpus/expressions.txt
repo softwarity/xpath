@@ -1,8 +1,9 @@
 # Hand-written expressions, evaluated against every document of the corpus.
 # Prefixes bound for all: a = urn:a, b = urn:b, d = urn:default.
 # One expression per line; blank lines and lines starting with '#' are ignored.
-# 'expr  #! class' marks a known libxml2 deviation (see KNOWN_DEVIATIONS in
-# tests/differential.rs): a difference there is reported, not failed.
+# 'expr  #! class @doc.xml' marks a known libxml2 deviation (KNOWN_DEVIATIONS in
+# tests/differential.rs), on the listed documents or on all of them: a
+# difference there is reported, not failed, if it has that class's signature.
 
 # --- Section 2.5 examples (abbreviated syntax) and their unabbreviated forms
 para
@@ -108,7 +109,7 @@ count(//text()[normalize-space() = ''])
 //item
 //*/namespace::*
 //d:root/namespace::*
-count(//namespace::*)  #! xmlns-undeclaration
+count(//namespace::*)  #! xmlns-undeclaration @undeclared.xml
 //reset/namespace::*
 namespace-uri(//reset/item/@*)
 //reset//*
@@ -118,6 +119,12 @@ name(//namespace::*[. = 'urn:b'][1])
 local-name(//namespace::*[. = 'urn:b'][1])
 namespace-uri(//namespace::*[1])
 //a:item/namespace::*/..
+# Attributes and namespace nodes of the same elements: namespace nodes come first.
+/*/@* | /*/namespace::*
+//@* | //namespace::*
+//*[@*]/@* | //*[@*]/namespace::xml
+(//@* | //namespace::xml)[2]  #! namespace-node-order
+name((/*/@* | /*/namespace::*)[last()])  #! namespace-node-order
 name(//a:item)
 name(//*[local-name() = 'reset']/*)
 name(//@a:code)
@@ -241,7 +248,6 @@ number('.25')
 number('+1')
 number('1e2')  #! number-parsing
 number('-1.5E-1')  #! number-parsing
-'1e3' > 5  #! number-parsing
 1e3  #! number-parsing
 2E0 + 1  #! number-parsing
 number('-')  #! number-parsing

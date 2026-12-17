@@ -45,7 +45,7 @@ pub enum ErrorKind {
 /// assert_eq!(err.kind(), ErrorKind::Syntax);
 /// assert_eq!(err.position(), Some(4));
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Error {
     kind: ErrorKind,
     position: Option<usize>,

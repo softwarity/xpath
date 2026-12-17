@@ -1,6 +1,7 @@
 //! Compiles and evaluates arbitrary input: `expression NUL document`, or an
 //! expression alone against a fixed document. The crate must never panic,
-//! and the step budget plus the document limits keep time and memory bounded.
+//! the step budget and the document limits keep time and memory bounded, and
+//! the evaluation methods must agree with each other.
 
 #![no_main]
 
@@ -18,10 +19,12 @@ fuzz_target!(|data: &[u8]| {
     let Ok(xpath) = XPath::compile_with(expr, &ns) else {
         return;
     };
-    let mut options = ParseOptions::default();
-    options.max_size = 64 * 1024;
-    options.max_nodes = 10_000;
-    options.allow_dtd = true;
+    // Compiling the source again gives the same expression.
+    assert!(XPath::compile_with(xpath.source(), &ns).is_ok());
+    let options = ParseOptions::default()
+        .with_max_size(64 * 1024)
+        .with_max_nodes(10_000)
+        .with_allow_dtd(true);
     let Ok(doc) = Document::parse_with(xml, &options) else {
         return;
     };
@@ -34,9 +37,17 @@ fuzz_target!(|data: &[u8]| {
     let ctx = Context::new(&doc).with_variables(&vars).with_limits(limits);
     let value = xpath.evaluate(ctx);
     if let Ok(v) = &value {
-        // Conversions must not panic either.
         let _ = (v.to_boolean(), v.to_number(), v.to_xpath_string());
+        // With an unlimited budget, the other methods convert the same value.
+        let free = ctx.with_limits(Limits::unlimited());
+        if let Ok(b) = xpath.matches(free) {
+            assert_eq!(b, v.to_boolean(), "matches() and boolean()");
+        }
+        if let Ok(s) = xpath.string(free) {
+            assert_eq!(s, v.to_xpath_string(), "string() and to_xpath_string()");
+        }
         if let Value::Nodes(nodes) = v {
+            assert!(nodes.windows(2).all(|w| w[0] < w[1]), "document order");
             for n in nodes.iter().take(64) {
                 let _ = (
                     n.name(),

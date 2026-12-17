@@ -10,8 +10,7 @@ use roxmltree::{Node, ParsingOptions};
 /// ```
 /// use xpath::{Document, ParseOptions};
 ///
-/// let mut options = ParseOptions::default();
-/// options.max_size = 1024;
+/// let options = ParseOptions::default().with_max_size(1024);
 /// assert!(Document::parse_with(&"<a/>".repeat(1000), &options).is_err());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +21,7 @@ pub struct ParseOptions {
     /// Maximum element nesting depth (the root element is at depth 1).
     pub max_depth: u32,
     /// Maximum number of nodes (elements, text, comments, processing
-    /// instructions) in the tree.
+    /// instructions) in the tree, the root node not counted.
     pub max_nodes: u32,
     /// Whether a document type declaration is accepted.
     ///
@@ -32,6 +31,56 @@ pub struct ParseOptions {
     /// "billion laughs"). External entities are never fetched in either case:
     /// a reference to one is an error.
     pub allow_dtd: bool,
+}
+
+impl ParseOptions {
+    /// Sets [`max_size`](Self::max_size).
+    ///
+    /// ```
+    /// # use xpath::ParseOptions;
+    /// assert_eq!(ParseOptions::default().with_max_size(1024).max_size, 1024);
+    /// ```
+    #[must_use]
+    pub fn with_max_size(mut self, max_size: usize) -> Self {
+        self.max_size = max_size;
+        self
+    }
+
+    /// Sets [`max_depth`](Self::max_depth).
+    ///
+    /// ```
+    /// # use xpath::ParseOptions;
+    /// assert_eq!(ParseOptions::default().with_max_depth(32).max_depth, 32);
+    /// ```
+    #[must_use]
+    pub fn with_max_depth(mut self, max_depth: u32) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    /// Sets [`max_nodes`](Self::max_nodes).
+    ///
+    /// ```
+    /// # use xpath::ParseOptions;
+    /// assert_eq!(ParseOptions::default().with_max_nodes(500).max_nodes, 500);
+    /// ```
+    #[must_use]
+    pub fn with_max_nodes(mut self, max_nodes: u32) -> Self {
+        self.max_nodes = max_nodes;
+        self
+    }
+
+    /// Sets [`allow_dtd`](Self::allow_dtd).
+    ///
+    /// ```
+    /// # use xpath::ParseOptions;
+    /// assert!(ParseOptions::default().with_allow_dtd(true).allow_dtd);
+    /// ```
+    #[must_use]
+    pub fn with_allow_dtd(mut self, allow_dtd: bool) -> Self {
+        self.allow_dtd = allow_dtd;
+        self
+    }
 }
 
 impl Default for ParseOptions {
@@ -50,12 +99,13 @@ impl Default for ParseOptions {
 /// ```
 /// use xpath::{Document, DocumentError};
 ///
-/// match Document::parse("<!DOCTYPE a><a/>") {
-///     Err(DocumentError::Xml(e)) => println!("refused: {e}"),
+/// assert_eq!(Document::parse("<!DOCTYPE a><a/>").unwrap_err(), DocumentError::DtdNotAllowed);
+/// match Document::parse("<a>") {
+///     Err(DocumentError::Xml(e)) => println!("malformed: {e}"),
 ///     other => panic!("{other:?}"),
 /// }
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DocumentError {
     /// The input is longer than [`ParseOptions::max_size`].
@@ -70,8 +120,16 @@ pub enum DocumentError {
         /// The limit that was exceeded.
         limit: u32,
     },
-    /// The input is not well-formed XML (or it has a DTD and DTDs are not
-    /// allowed, or it exceeds [`ParseOptions::max_nodes`]).
+    /// The tree has more nodes than [`ParseOptions::max_nodes`].
+    TooManyNodes {
+        /// The limit that was exceeded.
+        limit: u32,
+    },
+    /// The input has a document type declaration and
+    /// [`ParseOptions::allow_dtd`] is false.
+    DtdNotAllowed,
+    /// The input is not well-formed XML, or refers to an entity that is not
+    /// declared (external entities are never loaded).
     Xml(roxmltree::Error),
 }
 
@@ -87,7 +145,13 @@ impl fmt::Display for DocumentError {
             DocumentError::TooDeep { limit } => {
                 write!(f, "elements nest deeper than the limit of {limit} levels")
             }
-            DocumentError::Xml(e) => write!(f, "malformed XML: {e}"),
+            DocumentError::TooManyNodes { limit } => {
+                write!(f, "document has more than the limit of {limit} nodes")
+            }
+            DocumentError::DtdNotAllowed => {
+                f.write_str("document type declarations are not allowed")
+            }
+            DocumentError::Xml(e) => write!(f, "invalid XML: {e}"),
         }
     }
 }
@@ -101,9 +165,14 @@ impl std::error::Error for DocumentError {
     }
 }
 
-impl From<roxmltree::Error> for DocumentError {
-    fn from(e: roxmltree::Error) -> Self {
-        DocumentError::Xml(e)
+/// The error for a roxmltree failure under `options`.
+fn from_roxmltree(e: roxmltree::Error, options: &ParseOptions) -> DocumentError {
+    match e {
+        roxmltree::Error::NodesLimitReached => DocumentError::TooManyNodes {
+            limit: options.max_nodes,
+        },
+        roxmltree::Error::DtdDetected => DocumentError::DtdNotAllowed,
+        e => DocumentError::Xml(e),
     }
 }
 
@@ -151,8 +220,7 @@ impl<'input> Document<'input> {
     ///
     /// ```
     /// # use xpath::{Document, ParseOptions};
-    /// let mut options = ParseOptions::default();
-    /// options.allow_dtd = true;
+    /// let options = ParseOptions::default().with_allow_dtd(true);
     /// let doc = Document::parse_with(r#"<!DOCTYPE a [<!ENTITY e "x">]><a>&e;</a>"#, &options)?;
     /// assert_eq!(doc.root_element().text(), Some("x"));
     /// # Ok::<(), xpath::DocumentError>(())
@@ -168,17 +236,23 @@ impl<'input> Document<'input> {
             text,
             ParsingOptions {
                 allow_dtd: options.allow_dtd,
-                nodes_limit: options.max_nodes,
+                // roxmltree counts the root node too.
+                nodes_limit: options.max_nodes.saturating_add(1),
                 entity_resolver: None,
             },
-        )?;
+        )
+        .map_err(|e| from_roxmltree(e, options))?;
         // roxmltree builds the tree without recursion, so the depth can be
         // checked afterwards. Nodes are stored in document order, so a
-        // parent's depth is known before its children's.
-        let mut depth = vec![0u32; 0];
+        // parent's depth is known before its children's. Only elements count:
+        // the root element is at depth 1.
+        let mut depth: Vec<u32> = Vec::new();
         for n in doc.descendants() {
-            let d = n.parent().map_or(0, |p| depth[p.id().get_usize()] + 1);
-            if d > options.max_depth {
+            let parent = n
+                .parent()
+                .map_or(0, |p| depth.get(p.id().get_usize()).copied().unwrap_or(0));
+            let d = if n.is_element() { parent + 1 } else { parent };
+            if n.is_element() && d > options.max_depth {
                 return Err(DocumentError::TooDeep {
                     limit: options.max_depth,
                 });
@@ -221,6 +295,12 @@ impl<'input> Document<'input> {
     /// # Ok::<(), xpath::DocumentError>(())
     /// ```
     pub fn as_roxmltree(&self) -> &roxmltree::Document<'input> {
+        &self.doc
+    }
+}
+
+impl<'input> AsRef<roxmltree::Document<'input>> for Document<'input> {
+    fn as_ref(&self) -> &roxmltree::Document<'input> {
         &self.doc
     }
 }

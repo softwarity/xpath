@@ -38,6 +38,8 @@
 #![forbid(unsafe_code)]
 
 mod ast;
+mod axes;
+mod compare;
 mod document;
 mod error;
 mod eval;
@@ -208,7 +210,15 @@ impl XPath {
         &self,
         context: impl Into<Context<'c, 'a, 'input>>,
     ) -> Result<bool, Error> {
-        self.run(context, |_, v| Ok(Eval::boolean_of(&v)))
+        let context = context.into();
+        let mut eval = Eval::new(&context);
+        let ctx = Ctx {
+            node: context.node(),
+            pos: 1,
+            size: 1,
+        };
+        // A node-set result stops at its first node.
+        eval.truth(&self.inner.expr, ctx)
     }
 
     /// Evaluates the expression and converts the result as `string()` does.
