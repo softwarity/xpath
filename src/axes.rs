@@ -4,6 +4,7 @@
 use roxmltree::{Document as Tree, Node, NodeId};
 
 use crate::ast::{Axis, Expr, NodeTest, Step, Type};
+use crate::error::Error;
 use crate::eval::{Ctx, Eval, R, Val, path_start};
 use crate::node::{NodeType, XPathNode};
 
@@ -36,14 +37,17 @@ fn test_tree(test: &NodeTest, n: Node<'_, '_>) -> bool {
                     .is_none_or(|t| n.pi().is_some_and(|p| p.target == t))
         }
         NodeTest::Name { ns, local } => {
+            if !n.is_element() {
+                return false;
+            }
+            // `*` needs no name; otherwise the local part first, which is
+            // cheaper to read than the namespace and usually decides.
+            let (ns, local) = (ns.as_deref(), local.as_deref());
+            if ns.is_none() && local.is_none() {
+                return true;
+            }
             let name = n.tag_name();
-            n.is_element()
-                && name_matches(
-                    ns.as_deref(),
-                    local.as_deref(),
-                    non_empty(name.namespace()),
-                    name.name(),
-                )
+            local.is_none_or(|l| l == name.name()) && ns == non_empty(name.namespace())
         }
     }
 }
@@ -206,6 +210,10 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
             }
             if step.axis.is_reverse() {
                 buf.reverse();
+            }
+            if input.len() == 1 {
+                // A single context node: its nodes are the result, uncopied.
+                return Ok(buf);
             }
             out.extend_from_slice(&buf);
             // Duplicates go as the result grows, so that it never holds much
@@ -467,6 +475,45 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         Ok(())
     }
 
+    /// Pushes the nodes of `nodes` that pass `test`, one step each, until the
+    /// collector is full. Without a filter nothing else can spend the budget
+    /// during the walk, so the steps are counted in a local, which stays in a
+    /// register, and settled once at the end: the same count as a `tick` per
+    /// node, without a store to `self` per node.
+    #[inline]
+    fn walk(
+        &mut self,
+        nodes: impl Iterator<Item = Node<'a, 'input>>,
+        test: &NodeTest,
+        c: &mut Collector<'_, '_, 'a, 'input>,
+    ) -> R<()> {
+        if !c.filter.is_empty() {
+            for x in nodes {
+                if c.full() {
+                    break;
+                }
+                self.push_tree(test, x, c)?;
+            }
+            return Ok(());
+        }
+        let mut left = self.budget;
+        for x in nodes {
+            if c.full() {
+                break;
+            }
+            if left == 0 {
+                self.budget = 0;
+                return Err(Error::limit());
+            }
+            left -= 1;
+            if test_tree(test, x) {
+                c.out.push(XPathNode::tree(x));
+            }
+        }
+        self.budget = left;
+        Ok(())
+    }
+
     /// Pushes the nodes of `axis` from `n` that pass `test`, in axis order,
     /// until the collector is full.
     fn axis(
@@ -491,12 +538,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
             }
             Axis::Child => {
                 if n.is_tree() {
-                    for child in tree.children() {
-                        if c.full() {
-                            break;
-                        }
-                        self.push_tree(test, child, c)?;
-                    }
+                    self.walk(tree.children(), test, c)?;
                 }
                 Ok(())
             }
@@ -513,14 +555,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
                     } else {
                         Node::prev_sibling
                     };
-                    let mut s = next(&tree);
-                    while let Some(x) = s {
-                        if c.full() {
-                            break;
-                        }
-                        self.push_tree(test, x, c)?;
-                        s = next(&x);
-                    }
+                    self.walk(std::iter::successors(next(&tree), next), test, c)?;
                 }
                 Ok(())
             }
@@ -541,12 +576,7 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
         if n.is_tree() {
-            for d in n.tree_node().descendants().skip(1) {
-                if c.full() {
-                    break;
-                }
-                self.push_tree(test, d, c)?;
-            }
+            self.walk(n.tree_node().descendants().skip(1), test, c)?;
         }
         Ok(())
     }
@@ -557,15 +587,8 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         test: &NodeTest,
         c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
-        let mut p = n.parent().map(|p| p.tree_node());
-        while let Some(a) = p {
-            if c.full() {
-                break;
-            }
-            self.push_tree(test, a, c)?;
-            p = a.parent();
-        }
-        Ok(())
+        let first = n.parent().map(|p| p.tree_node());
+        self.walk(std::iter::successors(first, Node::parent), test, c)
     }
 
     /// Every node with an id from `start` on, in document order.
@@ -576,15 +599,8 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         test: &NodeTest,
         c: &mut Collector<'_, '_, 'a, 'input>,
     ) -> R<()> {
-        let mut id = start;
-        while id < u32::MAX && !c.full() {
-            let Some(x) = doc.get_node(NodeId::new(id)) else {
-                break;
-            };
-            self.push_tree(test, x, c)?;
-            id += 1;
-        }
-        Ok(())
+        let nodes = (start..u32::MAX).map_while(|id| doc.get_node(NodeId::new(id)));
+        self.walk(nodes, test, c)
     }
 
     /// Everything before the node in reverse document order, minus its
@@ -598,19 +614,17 @@ impl<'a, 'input> Eval<'_, 'a, 'input> {
         let tree = n.tree_node();
         let doc = tree.document();
         let mut next_ancestor = tree.parent();
-        let mut id = tree.id().get();
-        while id > 0 && !c.full() {
-            id -= 1;
-            if next_ancestor.is_some_and(|a| a.id().get() == id) {
-                next_ancestor = next_ancestor.and_then(|a| a.parent());
-                continue;
-            }
-            let Some(x) = doc.get_node(NodeId::new(id)) else {
-                break;
-            };
-            self.push_tree(test, x, c)?;
-        }
-        Ok(())
+        let nodes = (0..tree.id().get())
+            .rev()
+            .filter(move |&id| {
+                let ancestor = next_ancestor.is_some_and(|a| a.id().get() == id);
+                if ancestor {
+                    next_ancestor = next_ancestor.and_then(|a| a.parent());
+                }
+                !ancestor
+            })
+            .map_while(|id| doc.get_node(NodeId::new(id)));
+        self.walk(nodes, test, c)
     }
 
     fn attributes(

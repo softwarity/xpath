@@ -299,7 +299,9 @@ pub(crate) struct Ctx<'a, 'input> {
 
 pub(crate) struct Eval<'c, 'a, 'input> {
     vars: Option<&'c Variables<'a, 'input>>,
-    budget: u64,
+    /// Steps left. Axis walks read it into a local and write it back when
+    /// done (see `Eval::walk`); everything else goes through `charge`.
+    pub(crate) budget: u64,
 }
 
 pub(crate) type R<T> = Result<T, Error>;

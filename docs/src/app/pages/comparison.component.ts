@@ -207,32 +207,32 @@ export class ComparisonComponent {
 
   protected readonly hostile: Judged[] = [
     {
-      cells: ['count(//a[. = //a]) on 20,000 elements (quadratic)', '43 ms: step limit', 'still running after 20 s', '4.5 s', '0.9 ms: visit limit', 'still running after 20 s'],
+      cells: ['count(//a[. = //a]) on 20,000 elements (quadratic)', '26 ms: step limit', 'still running after 20 s', '3.5 s', '0.7 ms: visit limit', 'still running after 20 s'],
       best: [0, 3],
     },
     {
-      cells: ['concat() of 100 copies of a 10 MB text', '24 ms, 51 MB: step limit', '0.2 s, 2.1 GB', '1.6 s, 8.2 GB, a wrong length', '0.4 s, 3.0 GB', '0.7 s, 5.0 GB'],
+      cells: ['concat() of 100 copies of a 10 MB text', '17 ms, 51 MB: step limit', '0.2 s, 2.1 GB', '1.3 s, 8.2 GB, a wrong length', '0.4 s, 3.0 GB', '0.6 s, 5.0 GB'],
       best: [0],
     },
     {
-      cells: ['An expression of 20,000 nested parentheses', '0.03 ms: refused', 'crashes', '0.2 ms: refused', '0.5 ms: refused', 'still running after 20 s'],
+      cells: ['An expression of 20,000 nested parentheses', '0.03 ms: refused', 'crashes', '0.1 ms: refused', '0.4 ms: refused', 'still running after 20 s'],
       best: [0, 2, 3],
     },
     {
-      cells: ['count(//a) on a document 100,000 elements deep', '4.7 ms: refused', '15 s', '0.1 ms: 256, cut short without an error', '0.03 ms: refused', '3.0 s'],
+      cells: ['count(//a) on a document 100,000 elements deep', '3.9 ms: refused', '11 s', '0.07 ms: 256, cut short without an error', '0.02 ms: refused', '3.3 s'],
       best: [0, 3],
     },
     {
-      cells: ['count(//@*) on an element with 50,000 attributes', '0.01 ms: refused', '2.3 s', '9.4 ms', '1.8 s', '3.8 s'],
+      cells: ['count(//@*) on an element with 50,000 attributes', '0.01 ms: refused', '2.3 s', '9.1 ms', '1.6 s', '3.7 s'],
       best: [0, 2],
     },
     {
-      cells: ['A billion laughs: nested entities', '0.01 ms: refused (DTD)', '0.02 ms: refused (no DTD support)', '0.6 ms: cut short without an error', '7.8 ms: refused (expansion limit)', '0.04 ms: refused (no DTD support)'],
+      cells: ['A billion laughs: nested entities', '0.01 ms: refused (DTD)', '0.02 ms: refused (no DTD support)', '0.6 ms: cut short without an error', '7.0 ms: refused (expansion limit)', '0.04 ms: refused (no DTD support)'],
       best: [0, 1, 3, 4],
     },
   ];
 
-  protected readonly memory: Row = ['20 MB', '87 MB', '47 MB', '17 MB', '97 MB'];
+  protected readonly memory: Row = ['18 MB', '85 MB', '45 MB', '15 MB', '93 MB'];
 
   protected readonly project: Judged[] = [
     { cells: ['Runtime dependencies (crates)', '2', '3', '1, and libxml2 in C', '0', '151'], best: [3] },

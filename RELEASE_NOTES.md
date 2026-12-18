@@ -2,6 +2,15 @@
 
 ## NEXT RELEASE
 
+### Performance
+
+- Axis walks count the step budget in a register and settle it once at the
+  end, with the same count as before.
+- A name test reads only the parts of a name it compares (none for `*`, the
+  local name before the namespace), and a step from a single context node
+  returns its nodes without copying them: `count(//*)` takes about 40 %
+  less time on a 2 MB document.
+
 ---
 
 ## 0.2.0

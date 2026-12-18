@@ -16,8 +16,8 @@ import type { Row } from './table';
       uppsala 0.12.4 and xee-xpath 0.1.5, mean times on an Apple M5 Max with Rust 1.100. Expressions are
       compiled and documents parsed before an evaluation is measured, and every crate gives the same
       result, or its time is struck through. The fastest of each row is in green, with any within
-      5&nbsp;% of it. The machine was under load during the runs: times are higher than on an idle one,
-      the crates were measured in turn, and their ratios are what to read.
+      5&nbsp;% of it. Successive runs on the same machine differ by up to 5&nbsp;%: read the ratios
+      rather than the last digit.
     </p>
     <p>
       uppsala is measured with its limit on node visits lifted: with its default, 100,000, it refuses every
@@ -67,7 +67,7 @@ import type { Row } from './table';
 
     <div class="callout">
       <strong>For a broker, the cost per message is parsing.</strong> Parsing a 633-byte message and
-      matching a selector takes under 3&nbsp;µs, of which the match is 0.1 to 0.5&nbsp;µs. Parse each
+      matching a selector takes under 3&nbsp;µs, of which the match is 0.06 to 0.4&nbsp;µs. Parse each
       message once, and evaluate every selector on the same <code>Document</code>. uppsala parses faster
       (its parser is its own, with SIMD scanners); xpath parses with roxmltree, and refuses before
       parsing the documents that would make it slow.
@@ -94,56 +94,56 @@ export class PerformanceComponent {
     return fastest(r.slice(1));
   }
 
-  protected readonly quadratic: Row = ['1.5 ms', 'over 20 s', '1.2 s', 'over 20 s', 'over 20 s'];
+  protected readonly quadratic: Row = ['1.7 ms', 'over 20 s', '1.5 s', 'over 20 s', 'over 20 s'];
 
   /** Times; "wrong" marks a wrong result. */
   protected readonly benches: { title: string; rows: Row[] }[] = [
     {
       title: 'Evaluate, small document: a 633-byte order message',
       rows: [
-        ["/order/@type = 'express'", '106 ns', '303 ns', '227 ns', '125 ns', '1.94 µs'],
-        ['/order/total > 100', '164 ns', '406 ns', '280 ns', '151 ns', '2.14 µs'],
-        ["contains(/order/customer/name, 'Ada') and /order/@priority >= 5", '326 ns', '875 ns', '640 ns', '292 ns', '5.04 µs'],
-        ["//price[@currency = 'EUR'] > 140", '479 ns', '8.07 µs wrong', '1.55 µs', '939 ns', '28.7 µs'],
-        ['count(//line) = 3 and sum(//line/@qty) = 8', '505 ns', '6.74 µs', '727 ns', '298 ns', '33.4 µs'],
-        ['/order/lines/line[@qty > 3]/price < 5', '505 ns', '1.05 µs', '882 ns', '410 ns', '4.90 µs'],
+        ["/order/@type = 'express'", '64.1 ns', '235 ns', '182 ns', '92.3 ns', '1.58 µs'],
+        ['/order/total > 100', '99.9 ns', '292 ns', '228 ns', '120 ns', '1.69 µs'],
+        ["contains(/order/customer/name, 'Ada') and /order/@priority >= 5", '206 ns', '713 ns', '454 ns', '236 ns', '3.74 µs'],
+        ["//price[@currency = 'EUR'] > 140", '321 ns', '5.67 µs wrong', '1.13 µs', '993 ns', '26.6 µs'],
+        ['count(//line) = 3 and sum(//line/@qty) = 8', '379 ns', '5.26 µs', '610 ns', '242 ns', '27.8 µs'],
+        ['/order/lines/line[@qty > 3]/price < 5', '385 ns', '1.02 µs', '838 ns', '387 ns', '4.55 µs'],
       ],
     },
     {
       title: 'Evaluate, medium document: an 88 KB catalogue of 600 items',
       rows: [
-        ['string(/catalog/item[last()]/name)', '6.80 µs', '24.8 µs', '14.7 µs', '7.33 µs', '230 µs'],
-        ['count(//*)', '36.2 µs', '1.03 ms', '58.6 µs', '5.41 µs', '3.14 ms'],
-        ['sum(//price)', '34.6 µs', '526 µs', '38.5 µs', '20.8 µs', '2.84 ms'],
-        ["//item[@sku = 'S0599']", '59.1 µs', '617 µs', '152 µs', '98.3 µs', '3.83 ms'],
-        ["count(/catalog/item[@category = 'garden'][price > 100])", '60.0 µs', '150 µs', '105 µs', '54.0 µs', '405 µs'],
+        ['string(/catalog/item[last()]/name)', '5.91 µs', '21.6 µs', '12.1 µs', '5.82 µs', '189 µs'],
+        ['count(//*)', '20.9 µs', '576 µs', '30.7 µs', '4.76 µs', '2.80 ms'],
+        ['sum(//price)', '26.9 µs', '485 µs', '37.9 µs', '20.4 µs', '2.50 ms'],
+        ["//item[@sku = 'S0599']", '46.5 µs', '583 µs', '137 µs', '91.0 µs', '3.51 ms'],
+        ["count(/catalog/item[@category = 'garden'][price > 100])", '45.3 µs', '138 µs', '93.2 µs', '49.8 µs', '373 µs'],
       ],
     },
     {
       title: 'Evaluate, large document: 2 MB, 50,000 records',
       rows: [
-        ["count(//entry[@level = 'error'])", '3.59 ms', '24.6 ms', '9.30 ms', '4.35 ms', '105 ms'],
-        ['/log/entry[1]/@id = /log/entry/@id', '1.27 ms', '13.6 ms', '3.05 ms', '2.07 ms', '78.2 ms'],
-        ["boolean(//entry[@level = 'error'][msg = 'event 49997 on host47'])", '6.27 ms', '57.2 ms', '27.7 ms', '10.1 ms', '202 ms'],
+        ["count(//entry[@level = 'error'])", '3.01 ms', '33.0 ms', '9.40 ms', '4.37 ms', '108 ms'],
+        ['/log/entry[1]/@id = /log/entry/@id', '1.17 ms', '12.4 ms', '1.31 ms', '1.22 ms', '51.0 ms'],
+        ["boolean(//entry[@level = 'error'][msg = 'event 49997 on host47'])", '3.86 ms', '33.9 ms', '12.1 ms', '5.83 ms', '137 ms'],
       ],
     },
     {
       title: 'Parse the document, then evaluate',
       rows: [
-        ["633 bytes, /order/@type = 'express'", '2.73 µs', '9.40 µs', '7.79 µs', '1.24 µs', '11.4 µs'],
-        ['88 KB, string(/catalog/item[last()]/name)', '324 µs', '1.03 ms', '450 µs', '98.3 µs', '1.18 ms'],
-        ["2 MB, count(//entry[@level = 'error'])", '20.4 ms', '99.9 ms', '41.3 ms', '12.2 ms', '207 ms'],
+        ["633 bytes, /order/@type = 'express'", '2.41 µs', '8.60 µs', '5.51 µs', '1.08 µs', '10.2 µs'],
+        ['88 KB, string(/catalog/item[last()]/name)', '311 µs', '1.02 ms', '457 µs', '97.7 µs', '1.17 ms'],
+        ["2 MB, count(//entry[@level = 'error'])", '14.5 ms', '69.0 ms', '24.9 ms', '8.25 ms', '156 ms'],
       ],
     },
     {
       title: 'Compile (uppsala has no compiled form)',
       rows: [
-        ['/order/total > 100', '425 ns', '1.10 µs', '191 ns', '—', '13.8 µs'],
-        ["/order/@type = 'express'", '436 ns', '1.19 µs', '218 ns', '—', '15.4 µs'],
-        ['sum(//price)', '502 ns', '1.32 µs', '332 ns', '—', '26.8 µs'],
-        ["//price[@currency = 'EUR'] > 140", '631 ns', '1.67 µs', '316 ns', '—', '22.6 µs'],
-        ["count(/catalog/item[@category = 'garden'][price > 100])", '1.15 µs', '3.29 µs', '622 ns', '—', '79.8 µs'],
-        ['count(//line) = 3 and sum(//line/@qty) = 8', '2.05 µs', '6.78 µs', '580 ns', '—', '47.4 µs'],
+        ['/order/total > 100', '378 ns', '1.01 µs', '174 ns', '—', '12.3 µs'],
+        ["/order/@type = 'express'", '421 ns', '1.10 µs', '210 ns', '—', '15.0 µs'],
+        ['sum(//price)', '391 ns', '926 ns', '199 ns', '—', '20.1 µs'],
+        ["//price[@currency = 'EUR'] > 140", '581 ns', '1.53 µs', '298 ns', '—', '19.2 µs'],
+        ["count(/catalog/item[@category = 'garden'][price > 100])", '922 ns', '2.81 µs', '520 ns', '—', '67.9 µs'],
+        ['count(//line) = 3 and sum(//line/@qty) = 8', '930 ns', '2.86 µs', '456 ns', '—', '39.5 µs'],
       ],
     },
   ];
