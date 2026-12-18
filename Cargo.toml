@@ -1,6 +1,6 @@
 [package]
 name = "xpath"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 description = "A complete, spec-conformant XPath 1.0 evaluator over roxmltree"

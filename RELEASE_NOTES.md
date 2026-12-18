@@ -2,6 +2,10 @@
 
 ## NEXT RELEASE
 
+---
+
+## 0.2.1
+
 ### Performance
 
 - Axis walks count the step budget in a register and settle it once at the
