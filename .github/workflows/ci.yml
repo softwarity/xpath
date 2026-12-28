@@ -28,20 +28,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The history is only needed to diff a pull request.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          # A pull request is checked out as its merge commit: its first
+          # parent is the base, so two commits are enough to diff it.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - id: filter
         name: Classify the changed files
         env:
           EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
         run: |
           # Pushes, the weekly run and manual runs test the crate; the site
           # is built on pull requests that change it (deploy-doc.yml builds
           # it on main). A pull request is classified by its files.
           rust=true; docs=false
           if [ "$EVENT" = pull_request ]; then
-            files=$(git diff --name-only "origin/$BASE_REF...HEAD")
+            files=$(git diff --name-only HEAD^1 HEAD)
             rust=false
             echo "$files" | grep -qv '^docs/' && rust=true
             echo "$files" | grep -q '^docs/' && docs=true

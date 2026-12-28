@@ -1020,7 +1020,7 @@ impl Gen {
     fn path(&mut self, depth: usize, attr: bool) -> (String, bool) {
         let root = *self.rng.pick(&["/", "//", "", "", ""]);
         let mut s = root.to_string();
-        let mut ctx = if root.is_empty() { attr } else { false };
+        let mut ctx = root.is_empty() && attr;
         for i in 0..=self.rng.below(3) {
             if i > 0 {
                 let separator: &str = *self.rng.pick(&["/", "/", "//"]);
