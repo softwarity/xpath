@@ -581,6 +581,30 @@ fn explain_probe(
     None
 }
 
+/// Whether `xmllint --xpath`, evaluating `expr` on its own, gives our nodes
+/// at every position (the document position of each node, or of its owner
+/// element and its local name): libxml2 then contradicts its own shell,
+/// whose answer alone differs from ours.
+fn xpath_agrees(mine: &[NodeInfo], expr: &str, doc: &Path, xmllint: &Path) -> bool {
+    let number = |e: &str| xpath_spawn(xmllint, doc, e).and_then(|t| t.trim().parse::<f64>().ok());
+    if number(&format!("count({expr})")) != Some(mine.len() as f64) {
+        return false;
+    }
+    mine.iter().enumerate().take(MAX_PROBES).all(|(i, n)| {
+        let position = i + 1;
+        let target = if n.tree {
+            format!("({expr})[{position}]")
+        } else {
+            format!("({expr})[{position}]/..")
+        };
+        let probe = format!("count({target}/preceding::node()) + count({target}/ancestor::node())");
+        number(&probe) == Some(f64::from(n.index))
+            && (n.tree
+                || xpath_spawn(xmllint, doc, &format!("local-name(({expr})[{position}])"))
+                    .is_some_and(|t| t.trim_end() == n.name))
+    })
+}
+
 fn compare_nodes(
     mine: &[NodeInfo],
     answers: &[(Query, Answer)],
@@ -623,6 +647,13 @@ fn compare_nodes(
             );
         }
         if count != Some(mine.len()) || theirs.len() == mine.len() {
+            // Its shell lists other nodes; its own --xpath may list ours.
+            if xpath_agrees(mine, expr, doc, xmllint) {
+                return Verdict::Deviation(
+                    "libxml2-inconsistent",
+                    "its shell listing differs, its --xpath agrees with ours".into(),
+                );
+            }
             return Verdict::Fail(format!("ours    {ours_c:?}\n      libxml2 {theirs_c:?}"));
         }
         // The listing disagrees with libxml2's own count(): the probes, which
@@ -687,6 +718,22 @@ fn compare_nodes(
                     !m.tree && Some(f64::from(m.index)) == theirs_owner && m.name == theirs
                 }) && mine.iter().any(|m| m.kind == "namespace");
                 if !fits && same_owner {
+                    explained = explained.or(Some("namespace-node-order"));
+                } else if !fits
+                    && xpath_spawn(xmllint, doc, &format!("local-name(({expr})[{position}])"))
+                        .is_some_and(|t| t.trim_end() == n.name)
+                {
+                    // Its shell names another node here; its own --xpath names ours.
+                    explained = explained.or(Some("libxml2-inconsistent"));
+                } else if !fits
+                    && n.kind == "namespace"
+                    // Elements are listed by qualified name, local-name() is local.
+                    && mine
+                        .iter()
+                        .any(|m| m.name.rsplit(':').next() == Some(theirs.as_str()))
+                {
+                    // libxml2 did not sort our namespace node among the other
+                    // nodes: at its position it has another node we selected.
                     explained = explained.or(Some("namespace-node-order"));
                 } else if !fits {
                     unexplained.push(format!(
