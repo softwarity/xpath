@@ -58,13 +58,13 @@ version number.
 
 ## Maintainers: releases
 
-Releases run from the Actions tab: **Release → Run workflow**, then pick
-`patch`, `minor` or `major`. The workflow (`.github/workflows/release.yml`)
-tests `main` on macOS (the differential tests with generated expressions
-included), writes the next version into `Cargo.toml` and both lockfiles,
-and hands over to
-[`softwarity/release-flow`](https://github.com/softwarity/release-flow),
-which:
+Every green run of `.github/workflows/ci.yml` on `main` ends on the job
+**Release (approve to publish)**. Approve it (**Review deployments**) to
+release the tested commit: an empty comment is a `patch`, otherwise write
+`minor` or `major`. A commit whose message contains `[skip release]` offers
+no release. The job writes the next version into `Cargo.toml` and both
+lockfiles, and uses
+[`softwarity/release-flow`](https://github.com/softwarity/release-flow); it
 
 1. turns `## NEXT RELEASE` into `## X.Y.Z`, opens a fresh, empty
    `## NEXT RELEASE` above it, and commits both with the version;
@@ -73,20 +73,19 @@ which:
    publication leaves no tag and no commit behind;
 3. pushes and publishes the GitHub Release from the notes.
 
-It pushes with the organization's `PAT_TOKEN`. crates.io accepts either a
-token from [Trusted Publishing](https://crates.io/docs/trusted-publishing)
-or, until that is configured, the organization's `CARGO_REGISTRY_TOKEN`.
+It pushes with the release App of the organization; a ruleset lets nothing
+else create a `v*` tag. crates.io takes the crate through
+[Trusted Publishing](https://crates.io/docs/trusted-publishing): there is no
+stored token.
 
 ### One-time setup of Trusted Publishing
 
 1. On crates.io, in the crate's **Settings → Trusted Publishing**, add a
    GitHub publisher: owner `softwarity`, repository `xpath`, workflow
-   `release.yml`, environment `release`.
+   `ci.yml`, environment `release`.
 2. On GitHub, in **Settings → Environments**, create (or open) the `release`
    environment, and restrict it to the `main` branch; add required reviewers
    if every publication must be approved.
 
-From then on, the workflow publishes with a short-lived token. The
-organization's `CARGO_REGISTRY_TOKEN` stays as a fallback, with a warning in
-the run, if the exchange fails; to forbid it, enable "trusted publishing
-only" in the crate's crates.io settings.
+To forbid any other way in, enable "trusted publishing only" in the crate's
+crates.io settings.
