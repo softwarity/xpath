@@ -2,6 +2,10 @@
 
 ## NEXT RELEASE
 
+---
+
+## 0.2.3
+
 Maintenance release: no change in the crate, only in its lock files and its site.
 
 ---
